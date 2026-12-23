@@ -12,26 +12,38 @@ public class BrainTest {
     /** Выполняет план на виртуальном инвентаре и проверяет, что ни один шаг не берёт лишнего. */
     static Map<String, Integer> simulate(List<Planner.Step> steps, Map<String, Integer> start, boolean table) {
         Map<String, Integer> inv = new HashMap<>(start);
+        boolean furnace = false;
         for (Planner.Step s : steps) {
             if (s.kind() == Planner.Kind.GATHER) {
-                if (!s.item().equals("log"))
-                    check(inv.getOrDefault("wood_pickaxe", 0) + inv.getOrDefault("stone_pickaxe", 0) > 0, "добыча без кирки");
+                int stone = inv.getOrDefault("stone_pickaxe", 0) + inv.getOrDefault("iron_pickaxe", 0);
+                if (s.item().equals("cobble") || s.item().equals("coal"))
+                    check(stone + inv.getOrDefault("wood_pickaxe", 0) > 0, "добыча без кирки");
+                if (s.item().equals("raw_iron")) check(stone > 0, "железо без каменной кирки");
                 inv.merge(s.item(), s.count(), Integer::sum);
                 continue;
             }
             Planner.Recipe r = Planner.RECIPES.get(s.item());
-            if (r.table() && !table) {
-                check(inv.getOrDefault("table", 0) > 0, "нет верстака для " + s.item());
-                inv.merge("table", -1, Integer::sum);
-                table = true;
+            if (r.table() && !table) { use(inv, "table", 1, steps); table = true; }
+            if (r.smelt()) {
+                if (!furnace) { use(inv, "furnace", 1, steps); furnace = true; }
+                if (inv.getOrDefault("coal", 0) >= Planner.coalFor(s.count())) use(inv, "coal", Planner.coalFor(s.count()), steps);
+                else use(inv, "planks", Planner.planksFor(s.count()), steps);
             }
-            r.in().forEach((k, v) -> {
-                inv.merge(k, -v * s.count(), Integer::sum);
-                check(inv.get(k) >= 0, "не хватило " + k + " для " + s.item() + " в " + steps);
-            });
+            r.in().forEach((k, v) -> use(inv, k, v * s.count(), steps));
             inv.merge(s.item(), r.yield() * s.count(), Integer::sum);
         }
         return inv;
+    }
+
+    static void use(Map<String, Integer> inv, String k, int n, List<Planner.Step> steps) {
+        inv.merge(k, -n, Integer::sum);
+        check(inv.get(k) >= 0, "не хватило " + k + " в " + steps);
+    }
+
+    static String say(Mind m, String text, Percept p) {
+        String reply = m.hear("Игрок", text, p).text();
+        m.spoke(reply);
+        return reply;
     }
 
     static Percept calm() {
@@ -46,14 +58,13 @@ public class BrainTest {
         for (int i = 0; i < 2000; i++) {
             Map<String, Integer> have = new HashMap<>(), want = new LinkedHashMap<>();
             List<String> ids = new ArrayList<>(Planner.RECIPES.keySet());
-            ids.add("log"); ids.add("cobble");
+            ids.add("log"); ids.add("cobble"); ids.add("raw_iron"); ids.add("wheat"); ids.add("raw_meat");
             Collections.sort(ids);
             for (String id : ids) if (rnd.nextInt(4) == 0) have.put(id, rnd.nextInt(6));
             for (int w = 0; w < 3; w++) want.put(ids.get(rnd.nextInt(ids.size())), 1 + rnd.nextInt(20));
             Map<String, Integer> end = simulate(Planner.plan(want, have, false), have, false);
-            want.forEach((k, v) -> check(end.getOrDefault(k, 0) >= v || k.equals("table") || k.equals("planks")
-                    || k.equals("stick") || k.equals("log") || k.equals("cobble") || k.equals("coal")
-                    || k.equals("wood_pickaxe"), "цель не достигнута: " + k));
+            want.forEach((k, v) -> check(end.getOrDefault(k, 0) >= v || Set.of("table", "furnace", "planks", "stick", "log",
+                    "cobble", "coal", "wood_pickaxe", "stone_pickaxe", "iron_ingot", "raw_iron", "wheat", "raw_meat").contains(k), "цель не достигнута: " + k));
         }
 
         // Проект дома
@@ -91,18 +102,83 @@ public class BrainTest {
         Mind t = new Mind("Тео", 3);
         Percept p = calm(); p.playerPosition = "10,64,10"; p.health = 20;
         t.think(p);
-        check(t.hear("Игрок", "Привет, чем занимаешься?", true, p).startsWith("Сейчас"), "статус");
-        check(t.hear("Игрок", "Построй себе дом", true, p).startsWith("Хорошая"), "дом");
+        check(say(t, "чем занимаешься?", p).startsWith("Сейчас"), "статус");
+        check(say(t, "Построй себе дом", p).startsWith("Хорошая"), "дом");
         check(t.order == Goal.BUILD_HOUSE, "приказ принят");
-        check(t.hear("Игрок", "построй его рядом с моим домом", true, p).contains("это мой дом"), "спрашивает, где дом");
-        t.hear("Игрок", "Это мой дом", true, p);
-        t.hear("Игрок", "построй его рядом с моим домом", true, p);
+        check(say(t, "построй его рядом с моим домом", p).contains("это мой дом"), "спрашивает, где дом");
+        say(t, "Это мой дом", p);
+        say(t, "построй его рядом с моим домом", p);
         check("10,64,10".equals(t.memory.fact("buildAnchor")), "контекст «его»");
-        t.hear("Игрок", "Пойдём исследовать пещеру", true, p);
+        say(t, "Пойдём исследовать пещеру", p);
         check(t.order == Goal.FOLLOW, "в пещеру вместе");
-        t.hear("Игрок", "стоп", true, p);
+        say(t, "стоп", p);
         check(t.order == null, "отмена");
-        check(t.hear("Игрок", "ребята, кто куда", false, p) == null, "чужой разговор игнорирует");
+        for (String any : new String[]{"привет", "как дела?", "а что ты думаешь о космосе", "хаха", "мне грустно", "расскажи шутку", "пока", "??", ""})
+            check(!say(t, any, p).isBlank() && t.hear("Игрок", any, p).free(), "отвечает на всё: " + any);
+        check(!t.hear("Игрок", "следуй за мной", p).free(), "команды не уходят в модель");
+        say(t, "меня зовут Саша", p);
+        say(t, "я люблю строить замки", p);
+        say(t, "запомни что пароль от двери это кнопка", p);
+        check(say(t, "как меня зовут?", p).contains("Саша"), "имя");
+        check(say(t, "что ты знаешь обо мне", p).contains("замки"), "интересы");
+        t.memory.learn("место уголь", "5,60,5");
+        check(say(t, "где ты видел уголь?", p).contains("5,60,5"), "место");
+        say(t, "потанцуй", p);
+        check(t.gesture == Chat.Intent.DANCE, "жест");
+        p.inv.put("food", 3);
+        say(t, "дай мне еды", p);
+        check(t.order == Goal.GIVE, "поделиться");
+        t.command(null, p);
+
+        t.history = q -> List.of("день 1: мы видели кита");
+        check(say(t, "помнишь про кита?", p).contains("мы видели кита"), "вспоминает по запросу");
+
+        // Ответ модели
+        Talk.Answer a = Talk.split("<think>..</think>Иду!\n[ACTION:FOLLOW]");
+        check(a.text().equals("Иду!") && a.action() == Chat.Intent.FOLLOW, "метка действия");
+        check(Talk.split("ок [ACTION:MY_HOME]").action() == null && Talk.split("[ACTION:FORMAT_DISK] да").action() == null, "чужие действия отклонены");
+        check(Talk.system(t, p, "Игрок", List.of()).contains("Тео"), "подсказка модели");
+
+        // Инициатива
+        Chatter ch = new Chatter();
+        Percept day = calm();
+        check(ch.remark(day, "normal") == null, "молчит при появлении");
+        Percept night = calm(); night.night = true; night.time = 2000;
+        check("remark_night".equals(ch.remark(night, "normal")), "замечает ночь");
+
+        // Модель: поддельный сервер вместо настоящих сервисов
+        var server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", x -> {
+            String body = new String(x.getRequestBody().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            String path = x.getRequestURI().getPath();
+            int code = body.contains("\"think\"") ? 400 : 200;
+            String out = path.equals("/v1/messages") ? "{\"content\":[{\"type\":\"text\",\"text\":\"клод\"}],\"n\":1e3}"
+                    : path.equals("/api/chat") ? "{\"message\":{\"content\":\"олама\"}}"
+                    : "{\"choices\":[{\"message\":{\"content\":\"опен\"}}]}";
+            byte[] bytes = out.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            x.sendResponseHeaders(code, bytes.length);
+            x.getResponseBody().write(bytes);
+            x.close();
+        });
+        server.start();
+        Path cfgDir = Files.createTempDirectory("cfg");
+        Config c = Config.load(cfgDir.resolve("livingmind.properties"));
+        check(!c.aiOn() && c.answerEverything, "настройки по умолчанию");
+        c.url = "http://127.0.0.1:" + server.getAddress().getPort();
+        c.ai = "anthropic"; check(Llm.ask(c, "s", "привет").equals("клод"), "anthropic");
+        c.ai = "ollama"; check(Llm.ask(c, "s", "привет").equals("олама"), "ollama, повтор без think");
+        c.ai = "openai"; check(Llm.ask(c, "s", "привет").equals("опен"), "openai");
+        c.save(cfgDir.resolve("livingmind.properties"));
+        check(Config.load(cfgDir.resolve("livingmind.properties")).url.equals(c.url), "настройки сохраняются");
+        server.stop(0);
+
+        // Память версии 0.1 читается новой версией
+        Mind old = Mind.fromJson("Искра", Files.readString(Path.of("tests/memory-v1.json")));
+        check(old.seed == 42 && old.memory.fact("playerHome") != null && old.order == Goal.BUILD_HOUSE, "обновление без потери памяти");
+
+        // Железный век с пустыми руками
+        Percept iron = calm();
+        simulate(new Mind("Ж", 1).plan(Goal.IRON_AGE, iron), iron.inv, false);
 
         // Память переживает перезапуск
         Path dir = Files.createTempDirectory("lm");
@@ -114,6 +190,7 @@ public class BrainTest {
         MindStore.save(dir, t);
         Files.writeString(MindStore.file(dir, "Тео"), "{broken");
         check(MindStore.load(dir, "Тео", 999).seed == 3, "восстановление из копии");
+        check(!MindStore.search(dir, back, "замки", 3).isEmpty(), "поиск по всей истории");
 
         // Сквозной сценарий: от пустых карманов до материалов на дом
         Mind h = new Mind("Д", 5);

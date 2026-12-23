@@ -42,6 +42,12 @@ final class DecisionEngine {
             add(o, m, p, Goal.GET_TOOLS, needTools ? 46 + caution * 8 : 0, "без инструментов и оружия трудно выжить");
             add(o, m, p, Goal.STOCK_WOOD, p.count("log") < 12 ? 24 + ind * 8 : 0, "запас дерева мал");
             add(o, m, p, Goal.STOCK_STONE, p.count("cobble") < 24 && p.hasPickaxe() ? 20 + ind * 8 : 0, "камень пригодится для проектов");
+            if (hasHome) {
+                boolean needIron = p.count("iron_pickaxe") == 0 || p.count("iron_sword") == 0 || p.worn.size() < 4;
+                add(o, m, p, Goal.IRON_AGE, needIron && !needTools ? 30 + ind * 12 : 0, "железное снаряжение надёжнее");
+                add(o, m, p, Goal.COOK, p.count("raw_meat") > 0 ? 44 : 0, "жареное мясо сытнее сырого");
+                add(o, m, p, Goal.FARM, p.night ? 0 : p.farmRipe > 0 ? 45 : p.count("food") < 6 || p.count("wheat") >= 3 ? 34 : 18, "своя ферма даст запас еды");
+            }
             add(o, m, p, Goal.EXPLORE, (c.get("curiosity") * 25 + m.needs.explore * 0.3) * (p.night ? 1 - caution : 1), "хочется узнать, что вокруг");
             add(o, m, p, Goal.VISIT_PLAYER, p.playerNear ? 0 : c.get("friendliness") * m.needs.social * 0.4, "давно не виделись");
         }

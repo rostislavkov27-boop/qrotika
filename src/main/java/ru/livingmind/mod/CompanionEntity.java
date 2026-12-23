@@ -14,6 +14,12 @@ import net.minecraft.world.SimpleMenuProvider;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.Pose;
+import net.minecraft.world.level.LightLayer;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.tags.BlockTags;
+import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.PathfinderMob;
 import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
 import net.minecraft.world.entity.ai.attributes.Attributes;
@@ -27,12 +33,21 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraftforge.common.world.ForgeChunkManager;
+import ru.livingmind.brain.Chat;
+import ru.livingmind.brain.Chatter;
+import ru.livingmind.brain.Config;
 import ru.livingmind.brain.Goal;
+import ru.livingmind.brain.Llm;
+import ru.livingmind.brain.Talk;
 import ru.livingmind.brain.Mind;
 import ru.livingmind.brain.MindStore;
 import ru.livingmind.brain.Percept;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.nio.file.Path;
 import java.util.UUID;
 
@@ -47,13 +62,20 @@ public class CompanionEntity extends PathfinderMob {
     String mindName = "Искра";
     private Mind mind;
     private ChunkPos forced;
-    private long lastSpoke;
+    private long lastSpoke, lastReaction;
+    final List<String> seen = new ArrayList<>();
+    private final Chatter chatter = new Chatter();
+    private Percept lastPercept;
+    private Chat.Intent gesture;
+    private int gestureTicks, ownerTicks;
+    private boolean greeted, aiBusy, aiWarned;
 
     public CompanionEntity(EntityType<? extends PathfinderMob> type, Level level) {
         super(type, level);
         setPersistenceRequired();
         ((GroundPathNavigation) getNavigation()).setCanOpenDoors(true);
-        setDropChance(EquipmentSlot.MAINHAND, 0f); // в руке лишь копия предмета из инвентаря
+        // В руке лишь копия предмета из инвентаря; броню роняем сами при гибели
+        for (EquipmentSlot slot : EquipmentSlot.values()) setDropChance(slot, 0f);
     }
 
     static AttributeSupplier.Builder attributes() {
@@ -81,6 +103,14 @@ public class CompanionEntity extends PathfinderMob {
             mind = MindStore.load(mindDir(), mindName, random.nextLong());
             setCustomName(Component.literal(mindName));
             setCustomNameVisible(true);
+            Mind loaded = mind;
+            loaded.history = query -> {
+                try {
+                    return MindStore.search(mindDir(), loaded, query, 3);
+                } catch (IOException e) {
+                    return List.of();
+                }
+            };
         }
         return mind;
     }
@@ -104,6 +134,114 @@ public class CompanionEntity extends PathfinderMob {
         ((ServerLevel) level()).getServer().getPlayerList()
                 .broadcastSystemMessage(Component.literal("<" + mindName + "> " + text), false);
         lastSpoke = level().getGameTime();
+        mind().spoke(text);
+    }
+
+    /** Любое обращение игрока: дела выполняются сразу, болтовня идёт в модель, если она включена. */
+    void hear(ServerPlayer player, String text) {
+        String who = player.getGameProfile().getName();
+        Percept p = Sense.look(this);
+        Mind.Reply reply = mind().hear(who, text, p);
+        if (reply.free() && Settings.get().aiOn() && !aiBusy) askModel(who, text, p, reply.text());
+        else say(reply.text());
+    }
+
+    private void askModel(String who, String text, Percept p, String fallback) {
+        Config config = Settings.get();
+        Mind m = mind();
+        String system = Talk.system(m, p, who, m.history.apply(text));
+        MinecraftServer server = ((ServerLevel) level()).getServer();
+        aiBusy = true;
+        CompletableFuture.supplyAsync(() -> {
+            try {
+                return Llm.ask(config, system, text);
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        }, Settings.AI).whenComplete((raw, error) -> server.execute(() -> {
+            aiBusy = false;
+            if (!isAlive()) return;
+            if (error != null) {
+                com.mojang.logging.LogUtils.getLogger().warn("Языковая модель недоступна: {}", error.getMessage());
+                if (!aiWarned) say("(Не могу связаться с ИИ-моделью, отвечаю сам. Проверка: /lm ai)");
+                aiWarned = true;
+                say(fallback);
+                return;
+            }
+            aiWarned = false;
+            Talk.Answer answer = Talk.split(raw);
+            say(answer.text().isEmpty() ? fallback : answer.text());
+            if (answer.action() != null) {
+                Goal before = m.order;
+                String result = m.act(answer.action(), who, Sense.look(this));
+                // Если поручение не принято, объясняем почему
+                if (m.order == before && answer.action().ordinal() >= Chat.Intent.EXPLORE.ordinal()
+                        && answer.action().ordinal() <= Chat.Intent.COOK.ordinal()) say(result);
+            }
+        }));
+    }
+
+    /** Реакция на событие в жизни игрока. */
+    void react(String key, String player) {
+        if (!enabled || level().getGameTime() - lastReaction < 200) return;
+        lastReaction = level().getGameTime();
+        mind().memory.remember(level().getGameTime(), "player", switch (key) {
+            case "player_death" -> player + " погиб";
+            case "player_diamond" -> player + " добыл алмазы";
+            default -> player + " получил достижение";
+        }, 6);
+        say(mind().phrase(key, player, lastPercept != null ? lastPercept : Sense.look(this)));
+    }
+
+    /** Собственная инициатива: приветствие, замечания о мире, вопросы. */
+    private void socialize() {
+        ServerPlayer owner = owner();
+        if (owner == null) {
+            ownerTicks = 0;
+            greeted = false;
+            return;
+        }
+        if (lastPercept == null) return;
+        String who = owner.getGameProfile().getName();
+        ownerTicks += 40;
+        if (!greeted && ownerTicks >= 120) {
+            greeted = true;
+            say(mind().phrase("player_join", who, lastPercept));
+            return;
+        }
+        String key = chatter.remark(lastPercept, Settings.get().chatter);
+        if (key != null && level().getGameTime() - lastSpoke > 200) say(mind().phrase(key, who, lastPercept));
+    }
+
+    private void gestures() {
+        if (mind().gesture != null) {
+            gesture = mind().gesture;
+            mind().gesture = null;
+            gestureTicks = gesture == Chat.Intent.DANCE ? 100 : 30;
+        }
+        if (gesture == null) return;
+        if (--gestureTicks <= 0) {
+            gesture = null;
+            setPose(Pose.STANDING);
+            return;
+        }
+        if (gesture != Chat.Intent.JUMP) setPose(gestureTicks / 6 % 2 == 0 ? Pose.CROUCHING : Pose.STANDING);
+        if (gesture != Chat.Intent.CROUCH && gestureTicks % 14 == 0 && onGround()) getJumpControl().jump();
+        if (gesture == Chat.Intent.DANCE) {
+            setYRot(getYRot() + 18);
+            setYBodyRot(getYRot());
+        }
+    }
+
+    /** Ставит факелы в тёмных пещерах, но только на природных блоках. */
+    private void lightUp() {
+        BlockPos pos = blockPosition();
+        if (level().canSeeSky(pos) || level().getBrightness(LightLayer.BLOCK, pos) >= 5) return;
+        BlockState ground = level().getBlockState(pos.below());
+        if (!ground.is(BlockTags.BASE_STONE_OVERWORLD) && !ground.is(BlockTags.DIRT)) return;
+        if (!level().getBlockState(pos).isAir() || body.find("torch").isEmpty()) return;
+        level().setBlock(pos, Blocks.TORCH.defaultBlockState(), 3);
+        body.remove("torch", 1);
     }
 
     @Override
@@ -113,12 +251,14 @@ public class CompanionEntity extends PathfinderMob {
             Mind m = mind();
             body.tick();
             keepChunkLoaded();
+            gestures();
             if (!enabled) {
                 getNavigation().stop();
                 return;
             }
             if (tickCount % 10 == 1) {
                 Percept p = Sense.look(this);
+                lastPercept = p;
                 Goal before = m.current;
                 Goal now = m.think(p);
                 actions.set(now);
@@ -126,6 +266,11 @@ public class CompanionEntity extends PathfinderMob {
                     say("Сейчас я " + now.title + ": " + m.reason + ".");
             }
             actions.tick();
+            if (tickCount % 200 == 5) Sense.observe(this);
+            if (tickCount % 40 == 3) {
+                socialize();
+                lightUp();
+            }
         } catch (RuntimeException e) {
             // Ошибка ИИ не должна ронять сервер: отключаем компаньона и пишем в лог
             enabled = false;
@@ -176,6 +321,11 @@ public class CompanionEntity extends PathfinderMob {
     public void die(DamageSource source) {
         if (!level().isClientSide) {
             mind().died(level().getGameTime(), source.getMsgId());
+            for (EquipmentSlot slot : EquipmentSlot.values()) {
+                if (slot.getType() == EquipmentSlot.Type.ARMOR && !getItemBySlot(slot).isEmpty())
+                    spawnAtLocation(getItemBySlot(slot).copy());
+                setItemSlot(slot, net.minecraft.world.item.ItemStack.EMPTY);
+            }
             Containers.dropContents(level(), blockPosition(), inventory);
             inventory.clearContent();
             saveMind();

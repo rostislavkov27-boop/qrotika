@@ -81,7 +81,7 @@ public final class Json {
         String t = s.substring(start, i);
         if (t.equals("null")) return null;
         if (t.equals("true") || t.equals("false")) return Boolean.valueOf(t);
-        if (t.contains(".") || t.contains("E")) return Double.valueOf(t);
+        if (t.contains(".") || t.contains("E") || t.contains("e")) return Double.valueOf(t);
         return Long.valueOf(t);
     }
 

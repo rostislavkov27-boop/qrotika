@@ -3,7 +3,7 @@ loaderVersion="[47,)"
 license="MIT"
 [[mods]]
 modId="livingmind"
-version="0.1.0"
+version="0.2.0"
 displayName="Living Mind"
 description="Автономный ИИ-компаньон"
 [[dependencies.livingmind]]

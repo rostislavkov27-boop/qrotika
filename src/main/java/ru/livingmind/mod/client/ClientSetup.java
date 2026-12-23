@@ -1,6 +1,10 @@
 package ru.livingmind.mod.client;
 
+import com.mojang.blaze3d.vertex.PoseStack;
+import net.minecraft.client.model.HumanoidModel;
 import net.minecraft.client.model.PlayerModel;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.entity.layers.HumanoidArmorLayer;
 import net.minecraft.client.model.geom.ModelLayers;
 import net.minecraft.client.renderer.entity.EntityRendererProvider;
 import net.minecraft.client.renderer.entity.HumanoidMobRenderer;
@@ -20,6 +24,16 @@ public final class ClientSetup {
     private static final class Renderer extends HumanoidMobRenderer<CompanionEntity, PlayerModel<CompanionEntity>> {
         Renderer(EntityRendererProvider.Context context) {
             super(context, new PlayerModel<>(context.bakeLayer(ModelLayers.PLAYER), false), 0.5f);
+            addLayer(new HumanoidArmorLayer<>(this,
+                    new HumanoidModel<>(context.bakeLayer(ModelLayers.PLAYER_INNER_ARMOR)),
+                    new HumanoidModel<>(context.bakeLayer(ModelLayers.PLAYER_OUTER_ARMOR)),
+                    context.getModelManager()));
+        }
+
+        @Override
+        public void render(CompanionEntity entity, float yaw, float partial, PoseStack pose, MultiBufferSource buffers, int light) {
+            model.crouching = entity.isCrouching();
+            super.render(entity, yaw, partial, pose, buffers, light);
         }
 
         @Override

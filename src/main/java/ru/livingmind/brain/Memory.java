@@ -6,13 +6,15 @@ import java.util.*;
 public final class Memory {
     public record Episode(long day, String type, String text, int importance) {}
 
-    static final int MAX_EPISODES = 600;
+    static final int MAX_EPISODES = 3000;
+    final List<String> pending = new ArrayList<>(); // ждёт дозаписи в вечную историю
     private final List<Episode> episodes = new ArrayList<>();
     private final Map<String, String> facts = new LinkedHashMap<>();
     private final List<String> talk = new ArrayList<>();
 
     public void remember(long time, String type, String text, int importance) {
         episodes.add(new Episode(time / 24000, type, text, importance));
+        pending.add("день " + time / 24000 + ": " + text.replace('\n', ' '));
         if (episodes.size() > MAX_EPISODES) {
             // Забываем самое неважное, начиная с самого старого; важное остаётся.
             int victim = 0;
@@ -37,6 +39,7 @@ public final class Memory {
 
     public void said(String who, String text) {
         talk.add(who + ": " + text);
+        pending.add(who + ": " + text.replace('\n', ' '));
         while (talk.size() > 40) talk.remove(0);
     }
 

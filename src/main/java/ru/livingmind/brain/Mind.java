@@ -16,6 +16,11 @@ public final class Mind {
     public String reason = "только что появился";
     public Goal order;
     public boolean autonomy = true;
+    public String giveWhat = "food";
+    public Chat.Intent gesture; // тело выполнит и обнулит
+    /** Поиск по всей истории; подключается телом. */
+    public java.util.function.Function<String, List<String>> history = query -> List.of();
+    private final Phrases phrases = new Phrases();
     private int orderTarget;
     private long orderUntil, born = -1;
     private String lastTopic = "";
@@ -48,7 +53,9 @@ public final class Mind {
         boolean done = (order == Goal.BUILD_HOUSE && memory.fact("home") != null)
                 || (order == Goal.STOCK_WOOD && p.count("log") >= orderTarget)
                 || (order == Goal.STOCK_STONE && p.count("cobble") >= orderTarget)
-                || (order == Goal.EXPLORE && p.time > orderUntil);
+                || ((order == Goal.EXPLORE || order == Goal.FARM) && p.time > orderUntil)
+                || (order == Goal.COOK && p.count("raw_meat") == 0)
+                || (order == Goal.IRON_AGE && p.count("iron_pickaxe") > 0 && p.count("iron_sword") > 0);
         if (done) {
             memory.remember(p.time, "done", "Выполнил поручение: " + order.title, 6);
             relationship.record("done", 3);
@@ -78,9 +85,24 @@ public final class Mind {
                 if (doors > 0) want.put("door", doors);
                 if (planks > 0) want.put("planks", planks);
             }
+            case IRON_AGE -> {
+                String next = null;
+                if (p.count("iron_pickaxe") == 0) next = "iron_pickaxe";
+                else if (p.count("iron_sword") == 0) next = "iron_sword";
+                else for (String a : new String[]{"chestplate", "leggings", "helmet", "boots"})
+                    if (next == null && !p.worn.contains(a)) next = "iron_" + a;
+                if (next != null) want.put(next, p.count(next) + 1);
+            }
+            case COOK -> {
+                if (p.count("raw_meat") > 0) want.put("cooked_meat", p.count("cooked_meat") + Math.min(8, p.count("raw_meat")));
+            }
+            case FARM -> {
+                if (p.count("wheat") >= 3) want.put("bread", p.count("bread") + p.count("wheat") / 3);
+                else if (p.count("hoe") == 0) want.put("hoe", 1);
+            }
             default -> { }
         }
-        return Planner.plan(want, p.inv, p.tableNearby);
+        return Planner.plan(want, p.inv, p.tableNearby, p.furnaceNearby);
     }
 
     public Blueprint blueprint() { return new Blueprint(seed); }
@@ -116,42 +138,78 @@ public final class Mind {
             if (g == Goal.STOCK_WOOD) orderTarget = p.count("log") + 16;
             if (g == Goal.STOCK_STONE) orderTarget = p.count("cobble") + 24;
             if (g == Goal.EXPLORE) orderUntil = p.time + 3600;
+            if (g == Goal.FARM) orderUntil = p.time + 4800;
         }
     }
 
-    /** Возвращает ответ или null, если фраза непонятна и не адресована лично. */
-    public String hear(String player, String text, boolean addressed, Percept p) {
+    /** free = это болтовня, её лучше отдать языковой модели; text тогда запасной ответ. */
+    public record Reply(String text, boolean free) {}
+
+    public Reply hear(String player, String text, Percept p) {
         Chat.Parsed parsed = Chat.parse(text, lastTopic);
-        if (parsed.intent == Chat.Intent.UNKNOWN && !addressed) return null;
         memory.said(player, text);
         relationship.record("talk", 0.2);
         personality.adjust("friendliness", 0.001);
-        String reply = answer(player, parsed, p);
-        memory.said(name, reply);
-        return reply;
+        needs.social = 0;
+        return new Reply(answer(player, parsed, p), parsed.intent().smallTalk());
+    }
+
+    /** Вызывается, когда реплика действительно произнесена. */
+    public void spoke(String text) { memory.said(name, text); }
+
+    public String phrase(String key, String player, Percept p) {
+        return phrases.pick(key, player, name, current.title, Math.round(p.health), p.hunger);
+    }
+
+    /** Действие по просьбе языковой модели: тот же путь и те же проверки, что у команд. */
+    public String act(Chat.Intent intent, String player, Percept p) {
+        return answer(player, new Chat.Parsed(intent, false, ""), p);
     }
 
     private String answer(String player, Chat.Parsed q, Percept p) {
-        switch (q.intent) {
-            case GREET -> {
-                return relationship.trust() > 60 ? "Привет, " + player + "! Рад тебя видеть. Может, сходим куда-нибудь вместе?"
-                        : "Привет, " + player + "! Сейчас я " + current.title + ".";
-            }
+        switch (q.intent()) {
             case STATUS -> {
                 return "Сейчас я " + current.title + ": " + reason + ". Здоровье " + Math.round(p.health) + ", сытость " + p.hunger + ".";
             }
             case WHY -> { return "Потому что " + reason + "."; }
             case REMEMBER -> {
                 StringBuilder sb = new StringBuilder("Помню вот что:");
-                for (Memory.Episode e : memory.recent(3, 4)) sb.append(" [день ").append(e.day()).append("] ").append(e.text()).append('.');
+                for (Memory.Episode e : memory.recent(4, 4)) sb.append(" [день ").append(e.day()).append("] ").append(e.text()).append('.');
                 return sb.toString();
+            }
+            case RECALL -> {
+                List<String> found = history.apply(q.arg());
+                return found.isEmpty() ? "Про «" + q.arg() + "» ничего не помню." : "Вспоминаю: " + String.join(" | ", found);
             }
             case INVENTORY -> {
                 StringBuilder sb = new StringBuilder("У меня:");
-                p.inv.forEach((k, v) -> { if (v > 0) sb.append(' ').append(Words.item(k)).append(" ×").append(v).append(';'); });
+                p.inv.forEach((k, v) -> { if (v > 0 && !k.equals("food")) sb.append(' ').append(Words.item(k)).append(" ×").append(v).append(';'); });
+                if (p.count("food") > 0) sb.append(" еды всего ×").append(p.count("food"));
                 return sb.length() > 6 ? sb.toString() : "Пока пусто.";
             }
+            case SEE -> { return p.sees.isEmpty() ? "Ничего особенного вокруг." : "Вижу: " + String.join(", ", p.sees) + "."; }
+            case POSITION -> { return "Я на " + p.position + ", биом " + p.biome + "."; }
+            case PLANS -> { return "Мои планы: " + String.join(", ", projects(p)) + "."; }
+            case NOTE -> {
+                String[] kv = q.arg().split("=", 2);
+                String key = "игрок " + kv[0];
+                String old = memory.fact(key);
+                memory.learn(key, old == null || kv[0].equals("имя") ? kv[1] : old.contains(kv[1]) ? old : old + "; " + kv[1]);
+                memory.remember(p.time, "note", player + ", " + kv[0] + ": " + kv[1], 7);
+                return kv[0].equals("имя") ? "Приятно познакомиться, " + kv[1] + "! Запомнил." : "Запомнил.";
+            }
+            case MY_NAME -> {
+                String n = memory.fact("игрок имя");
+                return n == null ? "Ты " + player + ". Если зовут иначе, скажи «меня зовут ...»." : "Тебя зовут " + n + ".";
+            }
+            case ABOUT_ME -> {
+                StringBuilder sb = new StringBuilder("Вот что я о тебе знаю:");
+                memory.facts().forEach((k, v) -> { if (k.startsWith("игрок ")) sb.append(' ').append(k.substring(6)).append(": ").append(v).append('.'); });
+                return sb.indexOf(".") < 0 ? "Пока мало. Расскажи, что ты любишь?" : sb.toString();
+            }
+            case WHERE -> { return where(q.arg()); }
             case FOLLOW -> { command(Goal.FOLLOW, p); return p.count("food") == 0 ? "Иду. Только еды у меня нет." : "Иду за тобой."; }
+            case GUARD -> { command(Goal.GUARD, p); return p.armed() ? "Прикрою. Держись рядом." : "Прикрою, хотя меча у меня пока нет."; }
             case CAVE -> {
                 command(Goal.FOLLOW, p);
                 if (p.count("torch") < 4 || p.count("food") < 2)
@@ -171,7 +229,7 @@ public final class Mind {
             case BUILD -> {
                 lastTopic = "house";
                 if (memory.fact("home") != null) return "У меня уже есть дом: " + memory.fact("home") + ".";
-                if (q.nearPlayerHome) {
+                if (q.nearPlayerHome()) {
                     String home = memory.fact("playerHome");
                     if (home == null) return "Я не знаю, где твой дом. Встань в нём и скажи «это мой дом».";
                     memory.learn("buildAnchor", home);
@@ -182,6 +240,28 @@ public final class Mind {
             }
             case WOOD -> { command(Goal.STOCK_WOOD, p); return "Схожу за деревом."; }
             case STONE -> { command(Goal.STOCK_STONE, p); return p.hasPickaxe() ? "Добуду камень." : "Сначала сделаю кирку, потом добуду камень."; }
+            case IRON -> { command(Goal.IRON_AGE, p); return "Займусь железом. Руду придётся поискать."; }
+            case COOK -> {
+                if (p.count("raw_meat") == 0) return "Готовить нечего: сырого мяса нет.";
+                command(Goal.COOK, p);
+                return "Сейчас пожарю.";
+            }
+            case FARM -> {
+                if (memory.fact("home") == null) return "Ферму разобью возле дома, а дома у меня ещё нет. Скажи «построй дом».";
+                command(Goal.FARM, p);
+                return "Займусь фермой. Нужна вода недалеко от дома.";
+            }
+            case GIVE -> {
+                String t = q.arg();
+                giveWhat = t.contains("дерев") || t.contains("бревн") ? "log" : t.contains("доск") ? "planks"
+                        : t.contains("камен") || t.contains("камн") ? "cobble" : t.contains("желез") ? "iron_ingot"
+                        : t.contains("факел") ? "torch" : t.contains("угол") || t.contains("угл") ? "coal"
+                        : t.contains("хлеб") ? "bread" : "food";
+                if (p.count(giveWhat) == 0) return "У меня этого нет: " + Words.item(giveWhat) + ".";
+                command(Goal.GIVE, p);
+                return "Конечно, сейчас отдам.";
+            }
+            case JUMP, CROUCH, DANCE -> { gesture = q.intent(); return q.intent() == Chat.Intent.DANCE ? "Смотри, как умею!" : "Вот так?"; }
             case MY_HOME -> {
                 lastTopic = "house";
                 memory.learn("playerHome", p.playerPosition);
@@ -194,9 +274,39 @@ public final class Mind {
                 memory.remember(p.time, "conflict", player + " был недоволен мной", 6);
                 return "Мне жаль, что так вышло. Скажи, что сделать иначе.";
             }
-            default -> { return "Не совсем понял. Могу идти за тобой, ждать, строить дом, добывать дерево и камень, исследовать."; }
+            case GREET -> { gesture = Chat.Intent.CROUCH; return phrase("greet", player, p); }
+            case HOW_ARE_YOU -> { return phrase("howareyou", player, p); }
+            case WHO -> { return phrase("who", player, p); }
+            case YOU_LIKE -> { return phrase("youlike", player, p); }
+            case WEATHER -> { return phrase(p.rain ? "weather_rain" : "weather_clear", player, p); }
+            default -> { return phrase(q.intent().name().toLowerCase(Locale.ROOT), player, p); }
         }
     }
+
+    private String where(String question) {
+        for (String[] k : new String[][]{{"желез", "железо"}, {"уг", "уголь"}, {"алмаз", "алмазы"}, {"золот", "золото"},
+                {"вод", "вода"}, {"лав", "лава"}, {"деревн", "деревня"}, {"жител", "деревня"}, {"спавнер", "спавнер"}}) {
+            if (!question.contains(k[0])) continue;
+            String at = memory.fact("место " + k[1]);
+            if (k[1].equals("деревня") && at == null) at = memory.fact("village");
+            return at == null ? "Пока не встречал: " + k[1] + ". Увижу, запомню." : k[1] + ": видел около " + at + ".";
+        }
+        return "Что именно искать? Я запоминаю железо, уголь, алмазы, золото, воду, лаву и деревни.";
+    }
+
+    /** Долгие проекты: что уже сделано и что впереди. */
+    public List<String> projects(Percept p) {
+        List<String> out = new ArrayList<>();
+        out.add(mark(memory.fact("home") != null) + "свой дом");
+        out.add(mark(p.count("stone_pickaxe") + p.count("iron_pickaxe") > 0 && p.armed()) + "инструменты и меч");
+        out.add(mark(p.count("iron_pickaxe") > 0 && p.count("iron_sword") > 0) + "железное оружие");
+        out.add(mark(p.worn.size() >= 4) + "полная броня");
+        out.add(mark(memory.fact("farm") != null) + "ферма");
+        out.add(mark(memory.fact("village") != null || memory.fact("место деревня") != null) + "найти деревню");
+        return out;
+    }
+
+    private static String mark(boolean done) { return done ? "[готово] " : "[впереди] "; }
 
     public List<String> report(Percept p) {
         List<String> r = new ArrayList<>();
@@ -215,6 +325,8 @@ public final class Mind {
         for (Planner.Step s : plan(current, p)) r.add(" план: " + s.describe());
         for (var o : lastRanking.subList(0, Math.min(4, lastRanking.size())))
             r.add(" вариант: " + o.goal().title + " (" + Math.round(o.score()) + ")");
+        r.add("== Долгие проекты ==");
+        r.addAll(projects(p));
         r.add("== Память: факты ==");
         memory.facts().forEach((k, v) -> r.add(k + " = " + v));
         r.add("== Память: опыт ==");

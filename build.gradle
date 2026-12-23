@@ -3,7 +3,7 @@ plugins {
     id 'net.minecraftforge.gradle' version '[6.0.16,6.2)'
 }
 group = 'ru.livingmind'
-version = '0.1.0'
+version = '0.2.0'
 base { archivesName = 'livingmind-1.20.1' }
 java.toolchain.languageVersion = JavaLanguageVersion.of(17)
 

@@ -17,6 +17,11 @@ public final class Experience {
         s.blockedUntil = time + (600L << Math.min(5, s.streak - 1));
     }
 
+    /** Отложить занятие, в котором сейчас нечего делать. Это не ошибка. */
+    public void pause(String key, long until) {
+        stats.computeIfAbsent(key, k -> new Stat()).blockedUntil = until;
+    }
+
     public boolean blocked(String key, long time) {
         Stat s = stats.get(key);
         return s != null && s.blockedUntil > time;

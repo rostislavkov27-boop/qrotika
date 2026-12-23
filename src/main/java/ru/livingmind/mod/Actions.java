@@ -2,6 +2,11 @@ package ru.livingmind.mod;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.entity.NeutralMob;
+import net.minecraft.world.entity.monster.Creeper;
+import net.minecraft.world.level.block.CropBlock;
+import net.minecraftforge.registries.ForgeRegistries;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.tags.BlockTags;
@@ -36,6 +41,7 @@ import ru.livingmind.brain.Blueprint;
 import ru.livingmind.brain.Goal;
 import ru.livingmind.brain.Mind;
 import ru.livingmind.brain.Planner;
+import ru.livingmind.brain.Words;
 
 import java.util.HashMap;
 import java.util.List;
@@ -48,6 +54,7 @@ import java.util.function.Predicate;
  */
 final class Actions {
     private interface Task { String tick(); }
+    private static final String PAUSE = "~"; // сейчас делать нечего: это не ошибка
 
     private final CompanionEntity me;
     private final Map<BlockPos, Long> blacklist = new HashMap<>(); // куда не удалось добраться
@@ -84,9 +91,15 @@ final class Actions {
             if (task == null) return;
         }
         String result = task.tick();
-        boolean endless = goal == Goal.FOLLOW || goal == Goal.STAY || goal == Goal.REST || goal == Goal.IDLE;
+        boolean endless = goal == Goal.GUARD || goal == Goal.FOLLOW || goal == Goal.STAY || goal == Goal.REST || goal == Goal.IDLE;
         if (result == null && !endless && ++age > 2400) result = "это заняло слишком много времени";
         if (result == null) return;
+        if (result.equals(PAUSE)) {
+            mind().experience.pause(goal.name(), now() + 2400);
+            if (mind().order == goal) mind().order = null;
+            stop();
+            return;
+        }
         if (!endless) mind().result(goal, result.isEmpty(), result, now());
         stop();
     }
@@ -104,29 +117,32 @@ final class Actions {
             case COME, VISIT_PLAYER -> new Visit();
             case RETURN_HOME -> goTo(Sense.pos(mind().memory.fact("home")), "я не знаю, где дом");
             case STORE_ITEMS -> new Store();
-            case GET_TOOLS, STOCK_WOOD, STOCK_STONE, BUILD_HOUSE -> fromPlan();
+            case GET_TOOLS, STOCK_WOOD, STOCK_STONE, BUILD_HOUSE, IRON_AGE, COOK, FARM -> fromPlan();
+            case GUARD -> new Guard();
+            case GIVE -> new Give();
         };
     }
 
     private Task fromPlan() {
         List<Planner.Step> plan = mind().plan(goal, Sense.look(me));
-        if (plan.isEmpty()) return goal == Goal.BUILD_HOUSE ? new Build() : null;
+        if (plan.isEmpty()) return goal == Goal.BUILD_HOUSE ? new Build() : goal == Goal.FARM ? new Farm() : null;
         Planner.Step step = plan.get(0);
         if (step.kind() == Planner.Kind.CRAFT) return new Craft(step);
+        if (step.kind() == Planner.Kind.SMELT) return new Smelt(step);
         return switch (step.item()) {
             case "log" -> new Mine(this::naturalLog, 20, 3, 8, "не нашёл деревьев");
             case "coal" -> new Mine(p -> level().getBlockState(p).is(BlockTags.COAL_ORES) && exposed(p), 16, 8, 6, "не нашёл угля");
-            case "cobble" -> stone();
+            case "cobble" -> underground("stone", p -> level().getBlockState(p).is(Blocks.STONE) && exposed(p), "на поверхности нет камня");
+            case "raw_iron" -> underground("iron", p -> level().getBlockState(p).is(BlockTags.IRON_ORES) && exposed(p), "не вижу железной руды");
             default -> () -> "я не умею добывать " + step.item();
         };
     }
 
-    /** Два способа добыть камень; какой лучше, решает накопленный опыт. */
-    private Task stone() {
-        String method = mind().experience.best("stone:surface", "stone:dig", now());
-        Task inner = method.equals("stone:surface")
-                ? new Mine(p -> level().getBlockState(p).is(Blocks.STONE) && exposed(p), 16, 4, 6, "на поверхности нет камня")
-                : new Dig();
+    /** Два способа добычи из недр; какой лучше, решает накопленный опыт. */
+    private Task underground(String what, Predicate<BlockPos> visible, String missing) {
+        if (nearest(visible, 6, 4, 4) != null) return new Mine(visible, 6, 4, 4, missing);
+        String method = mind().experience.best(what + ":surface", what + ":dig", now());
+        Task inner = method.endsWith(":surface") ? new Mine(visible, 16, 6, 6, missing) : new Dig();
         return () -> {
             String r = inner.tick();
             if (r != null) mind().experience.record(method, r.isEmpty(), r, now());
@@ -253,7 +269,8 @@ final class Actions {
     }
 
     private void attack(net.minecraft.world.entity.LivingEntity target) {
-        ItemStack sword = me.body.find("stone_sword");
+        ItemStack sword = me.body.find("iron_sword");
+        if (sword.isEmpty()) sword = me.body.find("stone_sword");
         equip(sword);
         me.getLookControl().setLookAt(target);
         if (me.distanceTo(target) > 2.3) {
@@ -282,7 +299,9 @@ final class Actions {
     private class Eat implements Task {
         private int ticks;
         public String tick() {
-            ItemStack food = me.body.find("food");
+            ItemStack food = me.body.find("cooked_meat");
+            if (food.isEmpty()) food = me.body.find("bread");
+            if (food.isEmpty()) food = me.body.find("food");
             if (food.isEmpty()) return "еда кончилась";
             equip(food);
             if (++ticks < 32) return null;
@@ -362,7 +381,8 @@ final class Actions {
             if (!ForgeEventFactory.getMobGriefingEvent(level(), me)) return "правило mobGriefing запрещает мне ломать блоки";
             float hardness = state.getDestroySpeed(level(), pos);
             if (hardness < 0) return "этот блок нельзя сломать";
-            ItemStack tool = me.body.find("stone_pickaxe");
+            ItemStack tool = me.body.find("iron_pickaxe");
+            if (tool.isEmpty()) tool = me.body.find("stone_pickaxe");
             if (tool.isEmpty()) tool = me.body.find("wood_pickaxe");
             if (!state.is(BlockTags.MINEABLE_WITH_PICKAXE)) tool = ItemStack.EMPTY;
             boolean correct = !state.requiresCorrectToolForDrops() || tool.isCorrectToolForDrops(state);
@@ -433,14 +453,24 @@ final class Actions {
     /** Ступенчатая шахта: по ней всегда можно подняться обратно. */
     private class Dig implements Task {
         private final Direction dir = me.getDirection();
-        private final BlockPos front = me.blockPosition().relative(dir);
+        private BlockPos front;
+        private Vec3 away;
         private final Breaker breaker = new Breaker();
         private Mover mover = new Mover();
 
         public String tick() {
+            if (front == null) {
+                BlockPos home = Sense.pos(mind().memory.fact("home"));
+                if (home != null && home.distSqr(me.blockPosition()) < 144) {
+                    if (away == null) away = DefaultRandomPos.getPosAway(me, 20, 6, Vec3.atCenterOf(home));
+                    if (away == null) return "не могу отойти от дома";
+                    String r = mover.go(away, 3.0, 1.0);
+                    if (r != null) { away = null; mover = new Mover(); }
+                    return null;
+                }
+                front = me.blockPosition().relative(dir);
+            }
             BlockPos floor = front.below(2);
-            BlockPos home = Sense.pos(mind().memory.fact("home"));
-            if (home != null && home.distSqr(me.blockPosition()) < 64) return "рядом с домом копать не буду";
             if (me.getY() < level().getSeaLevel() - 20) return "слишком глубоко";
             if (!level().getBlockState(floor).isSolid()) return "впереди пустота";
             for (BlockPos p : new BlockPos[]{front.above(), front, front.below()}) {
@@ -449,7 +479,7 @@ final class Actions {
                     if (!level().getFluidState(p.relative(d)).isEmpty()) return "впереди вода или лава";
                 if (s.isAir()) continue;
                 if (!(s.is(BlockTags.DIRT) || s.is(BlockTags.BASE_STONE_OVERWORLD) || s.is(BlockTags.SAND)
-                        || s.is(Blocks.GRAVEL) || s.is(BlockTags.COAL_ORES) || s.canBeReplaced()))
+                        || s.is(Blocks.GRAVEL) || s.is(BlockTags.COAL_ORES) || s.is(BlockTags.IRON_ORES) || s.canBeReplaced()))
                     return "на пути чужой или опасный блок";
                 String r = breaker.hit(p);
                 return r == null || r.isEmpty() ? null : r;
@@ -493,8 +523,8 @@ final class Actions {
                 recipe.in().forEach(me.body::remove);
                 me.body.give(out);
             }
-            if (step.item().endsWith("pickaxe") || step.item().endsWith("sword"))
-                mind().memory.remember(now(), "craft", "Сделал " + ru.livingmind.brain.Words.item(step.item()), 5);
+            if (step.item().endsWith("pickaxe") || step.item().endsWith("sword") || step.item().startsWith("iron_"))
+                mind().memory.remember(now(), "craft", "Сделал " + Words.item(step.item()), 5);
             return "";
         }
 
@@ -504,27 +534,188 @@ final class Actions {
                 case "planks" -> Body.variant(me.body.find("log").getItem(), "_log", "_planks");
                 case "door" -> Body.variant(planks, "_planks", "_door");
                 case "fence" -> Body.variant(planks, "_planks", "_fence");
-                case "stick" -> Items.STICK;
-                case "table" -> Items.CRAFTING_TABLE;
-                case "torch" -> Items.TORCH;
-                case "chest" -> Items.CHEST;
-                case "wood_pickaxe" -> Items.WOODEN_PICKAXE;
-                case "stone_pickaxe" -> Items.STONE_PICKAXE;
-                case "stone_sword" -> Items.STONE_SWORD;
-                default -> Items.AIR;
+                default -> {
+                    String path = switch (step.item()) {
+                        case "table" -> "crafting_table";
+                        case "wood_pickaxe" -> "wooden_pickaxe";
+                        case "hoe" -> "wooden_hoe";
+                        default -> step.item();
+                    };
+                    yield ForgeRegistries.ITEMS.getValue(new ResourceLocation("minecraft", path));
+                }
             };
             return new ItemStack(item, n);
         }
 
         private String placeTable() {
-            if (me.body.find("table").isEmpty()) return "нужен верстак";
-            BlockPos c = me.blockPosition();
-            for (BlockPos p : BlockPos.betweenClosed(c.offset(-2, -1, -2), c.offset(2, 1, 2)))
-                if (level().getBlockState(p.below()).isSolid() && place(p.immutable(), Blocks.CRAFTING_TABLE.defaultBlockState())) {
-                    me.body.remove("table", 1);
+            return placeStation("table", Blocks.CRAFTING_TABLE, "верстак");
+        }
+    }
+
+    private String placeStation(String id, Block block, String name) {
+        if (me.body.find(id).isEmpty()) return "нужен " + name;
+        BlockPos c = me.blockPosition();
+        for (BlockPos p : BlockPos.betweenClosed(c.offset(-2, -1, -2), c.offset(2, 1, 2)))
+            if (level().getBlockState(p.below()).isSolid() && place(p.immutable(), block.defaultBlockState())) {
+                me.body.remove(id, 1);
+                return null;
+            }
+        return "некуда поставить " + name;
+    }
+
+    /** Переплавка и готовка у настоящей печи; сама плавка ускоренная (5 секунд на предмет). */
+    private class Smelt implements Task {
+        private final Planner.Step step;
+        private final Mover mover = new Mover();
+        private int wait;
+
+        Smelt(Planner.Step step) { this.step = step; }
+
+        public String tick() {
+            BlockPos furnace = Sense.furnace(me);
+            if (furnace == null) return placeStation("furnace", Blocks.FURNACE, "печь");
+            String moved = mover.go(Vec3.atCenterOf(furnace), 4.0, 1.0);
+            if (moved == null || !moved.isEmpty()) return moved;
+            equip(ItemStack.EMPTY);
+            me.getLookControl().setLookAt(Vec3.atCenterOf(furnace));
+            if (++wait < step.count() * 100) return null;
+            String input = Planner.RECIPES.get(step.item()).in().keySet().iterator().next();
+            int n = step.count();
+            if (me.body.count(input) < n) return "не хватает сырья для печи";
+            if (me.body.count("coal") >= Planner.coalFor(n)) me.body.remove("coal", Planner.coalFor(n));
+            else if (me.body.count("planks") >= Planner.planksFor(n)) me.body.remove("planks", Planner.planksFor(n));
+            else return "нет топлива";
+            for (int i = 0; i < n; i++) {
+                ItemStack raw = me.body.find(input);
+                Item result = input.equals("raw_iron") ? Items.IRON_INGOT : cooked(raw.getItem());
+                raw.shrink(1);
+                me.body.give(new ItemStack(result));
+            }
+            return "";
+        }
+
+        private Item cooked(Item raw) {
+            ResourceLocation key = ForgeRegistries.ITEMS.getKey(raw);
+            return ForgeRegistries.ITEMS.getValue(new ResourceLocation("minecraft", "cooked_" + key.getPath()));
+        }
+    }
+
+    /** Ферма у воды возле дома: один шаг за раз (собрать, посадить, вспахать, найти семена). */
+    private class Farm implements Task {
+        private final Mover mover = new Mover();
+        private BlockPos target;
+
+        public String tick() {
+            BlockPos home = Sense.pos(mind().memory.fact("home"));
+            if (home == null) return PAUSE;
+            BlockPos water = Sense.pos(mind().memory.fact("farm"));
+            if (water == null) {
+                if (me.blockPosition().distSqr(home) > 64) {
+                    String r = mover.go(Vec3.atBottomCenterOf(home), 4.0, 1.0);
+                    return r == null || r.isEmpty() ? null : r;
+                }
+                water = nearest(p -> level().getBlockState(p).is(Blocks.WATER) && level().getFluidState(p).isSource()
+                        && tillable(p.north(), home) | tillable(p.south(), home) | tillable(p.east(), home) | tillable(p.west(), home), 24, 6, 3);
+                if (water == null) {
+                    if (mind().memory.fact("вода для фермы") == null) {
+                        me.say("Для фермы нужна вода рядом с домом, а я её не вижу.");
+                        mind().memory.learn("вода для фермы", "пока не нашёл");
+                    }
+                    return PAUSE;
+                }
+                mind().memory.learn("farm", Sense.text(water));
+                mind().memory.remember(now(), "farm", "Выбрал место для фермы: " + Sense.text(water), 7);
+            }
+            if (target == null) target = choose(water, home);
+            if (target == null) return PAUSE;
+            String moved = mover.go(Vec3.atCenterOf(target), 4.0, 0.9);
+            if (moved == null || !moved.isEmpty()) return moved;
+            return work(target);
+        }
+
+        private boolean tillable(BlockPos p, BlockPos home) {
+            BlockState above = level().getBlockState(p.above());
+            return level().getBlockState(p).is(BlockTags.DIRT) && (above.isAir() || above.is(Blocks.GRASS))
+                    && home.distSqr(p) > 36; // пол дома не перекапываем
+        }
+
+        private BlockPos choose(BlockPos water, BlockPos home) {
+            BlockPos empty = null, soil = null;
+            boolean seeds = me.body.count("seeds") > 0, hoe = me.body.count("hoe") > 0;
+            for (BlockPos p : BlockPos.betweenClosed(water.offset(-3, 0, -3), water.offset(3, 0, 3))) {
+                BlockState above = level().getBlockState(p.above());
+                if (above.getBlock() instanceof CropBlock crop && crop.isMaxAge(above)) return p.above().immutable();
+                if (seeds && empty == null && level().getBlockState(p).is(Blocks.FARMLAND) && above.isAir()) empty = p.immutable();
+                if (hoe && seeds && soil == null && tillable(p, home)) soil = p.immutable();
+            }
+            if (empty != null) return empty;
+            if (soil != null) return soil;
+            return seeds ? null : nearest(p -> level().getBlockState(p).is(Blocks.GRASS), 16, 3, 3);
+        }
+
+        private String work(BlockPos p) {
+            if (!ForgeEventFactory.getMobGriefingEvent(level(), me)) return "правило mobGriefing запрещает мне менять блоки";
+            BlockState state = level().getBlockState(p);
+            me.swing(InteractionHand.MAIN_HAND);
+            if (state.getBlock() instanceof CropBlock || state.is(Blocks.GRASS)) {
+                List<ItemStack> drops = Block.getDrops(state, level(), p, null, me, ItemStack.EMPTY);
+                level().destroyBlock(p, false, me);
+                drops.forEach(me.body::give);
+                if (state.getBlock() instanceof CropBlock && me.body.count("seeds") > 0) {
+                    level().setBlock(p, Blocks.WHEAT.defaultBlockState(), 3);
+                    me.body.remove("seeds", 1);
+                }
+            } else if (state.is(Blocks.FARMLAND)) {
+                level().setBlock(p.above(), Blocks.WHEAT.defaultBlockState(), 3);
+                me.body.remove("seeds", 1);
+            } else {
+                if (level().getBlockState(p.above()).is(Blocks.GRASS)) level().destroyBlock(p.above(), false, me);
+                level().setBlock(p, Blocks.FARMLAND.defaultBlockState(), 3);
+                me.body.find("hoe").hurtAndBreak(1, me, e -> { });
+            }
+            return "";
+        }
+    }
+
+    /** Идёт за хозяином и бьёт тех, кто к нему подобрался. */
+    private class Guard implements Task {
+        private final Follow follow = new Follow();
+        public String tick() {
+            ServerPlayer owner = me.owner();
+            if (owner != null && me.getHealth() > 6) {
+                List<Monster> near = level().getEntitiesOfClass(Monster.class, owner.getBoundingBox().inflate(10, 4, 10),
+                        m -> m.isAlive() && !(m instanceof Creeper) && (m.getTarget() == owner || !(m instanceof NeutralMob)));
+                if (!near.isEmpty()) {
+                    attack(near.get(0));
                     return null;
                 }
-            return "некуда поставить верстак";
+            }
+            return follow.tick();
+        }
+    }
+
+    private class Give implements Task {
+        private final Mover mover = new Mover();
+        public String tick() {
+            ServerPlayer owner = me.owner();
+            if (owner == null) return PAUSE;
+            String moved = mover.go(owner.getEyePosition(), 3.5, 1.1);
+            if (moved == null || !moved.isEmpty()) return moved;
+            String what = mind().giveWhat;
+            int total = me.body.count(what);
+            int left = what.equals("food") || what.equals("bread") ? Math.min(8, (total + 1) / 2) : Math.min(64, total);
+            while (left > 0) {
+                ItemStack stack = me.body.find(what);
+                if (stack.isEmpty()) break;
+                ItemStack part = stack.split(Math.min(left, stack.getCount()));
+                left -= part.getCount();
+                owner.getInventory().add(part);
+                if (!part.isEmpty()) owner.drop(part, false);
+            }
+            me.say("Держи!");
+            mind().relationship.record("gift", 1);
+            mind().order = null;
+            return "";
         }
     }
 
