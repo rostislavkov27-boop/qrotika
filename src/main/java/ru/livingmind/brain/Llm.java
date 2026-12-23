@@ -40,7 +40,6 @@ public final class Llm {
         try {
             reply = Json.parse(post(url, headers, Json.write(body)));
         } catch (HttpError e) {
-            // Модель без режима размышлений может не принять параметр think
             if (e.code != 400 || body.remove("think") == null) throw e;
             reply = Json.parse(post(url, headers, Json.write(body)));
         }

@@ -2,7 +2,6 @@ package ru.livingmind.brain;
 
 import java.util.Map;
 
-/** Русские названия внутренних предметов. */
 public final class Words {
     private static final Map<String, String> ITEMS = Map.ofEntries(
             Map.entry("log", "брёвна"), Map.entry("planks", "доски"), Map.entry("stick", "палки"),

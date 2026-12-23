@@ -14,7 +14,6 @@ import net.minecraftforge.registries.ForgeRegistries;
 
 import java.util.List;
 
-/** Инвентарь и физиология: подбор предметов, голод, лечение. */
 final class Body {
     static final List<String> IDS = List.of("log", "planks", "stick", "table", "cobble", "coal", "wood_pickaxe",
             "stone_pickaxe", "stone_sword", "door", "fence", "torch", "chest", "food", "furnace", "raw_iron", "iron_ingot",
@@ -45,7 +44,6 @@ final class Body {
             case "furnace" -> s.is(Items.FURNACE);
             case "raw_iron" -> s.is(Items.RAW_IRON);
             case "iron_ingot" -> s.is(Items.IRON_INGOT);
-            // Подаренные игроком инструменты получше тоже годятся
             case "iron_pickaxe" -> s.is(Items.IRON_PICKAXE) || s.is(Items.DIAMOND_PICKAXE) || s.is(Items.NETHERITE_PICKAXE);
             case "iron_sword" -> s.is(Items.IRON_SWORD) || s.is(Items.DIAMOND_SWORD) || s.is(Items.NETHERITE_SWORD);
             case "iron_chestplate" -> s.is(Items.IRON_CHESTPLATE);
@@ -98,7 +96,6 @@ final class Body {
         if (!rest.isEmpty()) me.spawnAtLocation(rest);
     }
 
-    /** dubовые доски -> дубовая дверь и т. п.; для неизвестного дерева берём дуб. */
     static Item variant(Item base, String from, String to) {
         ResourceLocation key = ForgeRegistries.ITEMS.getKey(base);
         String path = key == null ? "" : key.getPath();
@@ -109,7 +106,6 @@ final class Body {
         return ForgeRegistries.ITEMS.getValue(new ResourceLocation("minecraft", "oak" + to));
     }
 
-    /** Надевает лучшую броню из инвентаря. */
     private void wearArmor() {
         for (int i = 0; i < me.inventory.getContainerSize(); i++) {
             ItemStack stack = me.inventory.getItem(i);

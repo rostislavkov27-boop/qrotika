@@ -3,9 +3,7 @@ package ru.livingmind.brain;
 import java.util.*;
 import java.util.regex.*;
 
-/** Что сообщается языковой модели и как разбирается её ответ. */
 public final class Talk {
-    /** Модель может только попросить действие из этого списка; выполнение проверяет сам компаньон. */
     private static final Set<Chat.Intent> ALLOWED = EnumSet.range(Chat.Intent.FOLLOW, Chat.Intent.DANCE);
     private static final Pattern ACTION = Pattern.compile("\\[\\s*ACTION\\s*:\\s*([A-Z_]+)\\s*]", Pattern.CASE_INSENSITIVE);
 
@@ -35,7 +33,7 @@ public final class Talk {
     }
 
     public static Answer split(String raw) {
-        String text = raw.replaceAll("(?s)<think>.*?</think>", "");
+        String text = raw.replaceAll("(?s)`.*?`", "");
         Chat.Intent action = null;
         Matcher m = ACTION.matcher(text);
         if (m.find()) {
@@ -43,7 +41,6 @@ public final class Talk {
                 if (i.name().equalsIgnoreCase(m.group(1)) && i != Chat.Intent.MY_HOME && i != Chat.Intent.GIVE) action = i;
         }
         text = ACTION.matcher(text).replaceAll("");
-        // Чат Minecraft однострочный и не умеет рисовать эмодзи
         text = text.replaceAll("[\\x{10000}-\\x{10FFFF}]", "").replaceAll("\\s+", " ").replace("**", "").trim();
         if (text.length() > 500) text = text.substring(0, 500) + "…";
         return new Answer(text, action);

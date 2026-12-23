@@ -12,7 +12,6 @@ final class DecisionEngine {
         double caution = c.get("caution");
         boolean hasHome = m.memory.fact("home") != null;
 
-        // Выживание: не зависит ни от приказов, ни от характера настроек
         if (p.threats > 0 && p.threatDistance < 14) {
             boolean run = p.health < 6 + caution * 6 || p.creeper
                     || p.threats > (p.armed() ? 3 : 1);
@@ -59,7 +58,7 @@ final class DecisionEngine {
     private static void add(List<Option> o, Mind m, Percept p, Goal g, double base, String reason) {
         if (base <= 0 || m.experience.blocked(g.name(), p.time)) return;
         double score = base * m.experience.weight(g.name());
-        if (m.current == g) score += 8; // гистерезис: не метаться между занятиями
+        if (m.current == g) score += 8;
         o.add(new Option(g, score, reason));
     }
 }

@@ -1,6 +1,5 @@
 package ru.livingmind.brain;
 
-/** Внутренние потребности 0..100, растут и гаснут в зависимости от происходящего. */
 public final class Needs {
     public double explore = 30, social = 20, comfort = 10;
 

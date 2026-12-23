@@ -16,10 +16,9 @@ import net.minecraftforge.fml.common.Mod;
 import ru.livingmind.mod.CompanionEntity;
 import ru.livingmind.mod.LivingMindMod;
 
-/** Компаньон выглядит как игрок (стандартный скин Стива). */
 @Mod.EventBusSubscriber(modid = LivingMindMod.ID, bus = Mod.EventBusSubscriber.Bus.MOD, value = Dist.CLIENT)
 public final class ClientSetup {
-    private static final ResourceLocation SKIN = new ResourceLocation("minecraft", "textures/entity/player/wide/steve.png");
+    private static final ResourceLocation SKIN = new ResourceLocation("livingmind", "textures/entity/companion.png");
 
     private static final class Renderer extends HumanoidMobRenderer<CompanionEntity, PlayerModel<CompanionEntity>> {
         Renderer(EntityRendererProvider.Context context) {

@@ -17,8 +17,7 @@ public final class Mind {
     public Goal order;
     public boolean autonomy = true;
     public String giveWhat = "food";
-    public Chat.Intent gesture; // тело выполнит и обнулит
-    /** Поиск по всей истории; подключается телом. */
+    public Chat.Intent gesture;
     public java.util.function.Function<String, List<String>> history = query -> List.of();
     private final Phrases phrases = new Phrases();
     private int orderTarget;
@@ -63,7 +62,6 @@ public final class Mind {
         }
     }
 
-    /** Первый шаг плана выполняется телом; после него план строится заново. */
     public List<Planner.Step> plan(Goal g, Percept p) {
         Map<String, Integer> want = new LinkedHashMap<>();
         switch (g) {
@@ -134,7 +132,7 @@ public final class Mind {
         order = g;
         if (g != null) {
             relationship.record("order", 0.5);
-            experience.record(g.name(), true, "", p.time); // новая просьба снимает паузу
+            experience.record(g.name(), true, "", p.time);
             if (g == Goal.STOCK_WOOD) orderTarget = p.count("log") + 16;
             if (g == Goal.STOCK_STONE) orderTarget = p.count("cobble") + 24;
             if (g == Goal.EXPLORE) orderUntil = p.time + 3600;
@@ -142,7 +140,6 @@ public final class Mind {
         }
     }
 
-    /** free = это болтовня, её лучше отдать языковой модели; text тогда запасной ответ. */
     public record Reply(String text, boolean free) {}
 
     public Reply hear(String player, String text, Percept p) {
@@ -154,14 +151,12 @@ public final class Mind {
         return new Reply(answer(player, parsed, p), parsed.intent().smallTalk());
     }
 
-    /** Вызывается, когда реплика действительно произнесена. */
     public void spoke(String text) { memory.said(name, text); }
 
     public String phrase(String key, String player, Percept p) {
         return phrases.pick(key, player, name, current.title, Math.round(p.health), p.hunger);
     }
 
-    /** Действие по просьбе языковой модели: тот же путь и те же проверки, что у команд. */
     public String act(Chat.Intent intent, String player, Percept p) {
         return answer(player, new Chat.Parsed(intent, false, ""), p);
     }
@@ -294,7 +289,6 @@ public final class Mind {
         return "Что именно искать? Я запоминаю железо, уголь, алмазы, золото, воду, лаву и деревни.";
     }
 
-    /** Долгие проекты: что уже сделано и что впереди. */
     public List<String> projects(Percept p) {
         List<String> out = new ArrayList<>();
         out.add(mark(memory.fact("home") != null) + "свой дом");

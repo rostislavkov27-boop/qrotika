@@ -4,10 +4,8 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 
-/** Атомарное сохранение памяти с резервной копией. */
 public final class MindStore {
     public static Path file(Path dir, String name) {
-        // Только ASCII: кириллица в имени файла падает на системах с не-UTF-8 локалью
         StringBuilder safe = new StringBuilder();
         for (char c : name.toLowerCase(java.util.Locale.ROOT).toCharArray()) {
             if (c < 128 && (Character.isLetterOrDigit(c) || c == '-')) safe.append(c);
@@ -35,7 +33,6 @@ public final class MindStore {
         return dir.resolve(file(dir, name).getFileName().toString().replace(".json", ".history.log"));
     }
 
-    /** Поиск по всей истории: эпизоды и разговоры за всё время, самые свежие первыми. */
     public static java.util.List<String> search(Path dir, Mind mind, String query, int limit) throws IOException {
         java.util.List<String> stems = new java.util.ArrayList<>();
         for (String w : query.toLowerCase(java.util.Locale.ROOT).split("[^\\p{L}\\p{N}]+"))
@@ -46,13 +43,11 @@ public final class MindStore {
         all.addAll(mind.memory.pending);
         for (int i = all.size() - 1; i >= 0 && found.size() < limit; i--) {
             String line = all.get(i).toLowerCase(java.util.Locale.ROOT);
-            // сами вопросы «помнишь про...» не считаются воспоминанием
             if (!line.contains("помн") && stems.stream().anyMatch(line::contains)) found.add(all.get(i));
         }
         return found;
     }
 
-    /** Читает память; при повреждении берёт копию; если памяти нет — рождается новая личность. */
     public static Mind load(Path dir, String name, long newSeed) {
         Path main = file(dir, name);
         for (Path f : new Path[]{main, main.resolveSibling(main.getFileName() + ".bak")}) {

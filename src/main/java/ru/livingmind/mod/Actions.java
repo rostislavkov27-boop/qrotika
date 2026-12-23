@@ -48,16 +48,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Predicate;
 
-/**
- * Исполнитель: превращает выбранное занятие в проверяемые действия.
- * Задача возвращает null (ещё идёт), "" (успех) или причину неудачи.
- */
 final class Actions {
     private interface Task { String tick(); }
-    private static final String PAUSE = "~"; // сейчас делать нечего: это не ошибка
+    private static final String PAUSE = "~";
 
     private final CompanionEntity me;
-    private final Map<BlockPos, Long> blacklist = new HashMap<>(); // куда не удалось добраться
+    private final Map<BlockPos, Long> blacklist = new HashMap<>();
     private Goal goal = Goal.IDLE;
     private Task task;
     private int age;
@@ -138,7 +134,6 @@ final class Actions {
         };
     }
 
-    /** Два способа добычи из недр; какой лучше, решает накопленный опыт. */
     private Task underground(String what, Predicate<BlockPos> visible, String missing) {
         if (nearest(visible, 6, 4, 4) != null) return new Mine(visible, 6, 4, 4, missing);
         String method = mind().experience.best(what + ":surface", what + ":dig", now());
@@ -150,9 +145,6 @@ final class Actions {
         };
     }
 
-    // ---------- Движение ----------
-
-    /** Подход к точке с обнаружением застревания. */
     private final class Mover {
         private double best = Double.MAX_VALUE;
         private int stale;
@@ -163,9 +155,11 @@ final class Actions {
                 me.getNavigation().stop();
                 return "";
             }
+            if (d < 3.0) speed *= 0.55;
+            if (d < 1.5) speed *= 0.4;
             if (d < best - 0.5) { best = d; stale = 0; }
-            else if (++stale > 160) return "не могу туда пройти";
-            if (me.getNavigation().isDone() || me.tickCount % 20 == 0)
+            else if (++stale > 240) return "не могу туда пройти";
+            if (me.getNavigation().isDone() || me.tickCount % 10 == 0)
                 me.getNavigation().moveTo(target.x, target.y, target.z, speed);
             return null;
         }
@@ -197,11 +191,20 @@ final class Actions {
             ServerPlayer p = me.owner();
             if (p == null) { me.getNavigation().stop(); return null; }
             double d = me.distanceTo(p);
-            me.setSprinting(d > 10);
+            boolean wantSprint = d > 11;
+            if (wantSprint != me.isSprinting()) me.setSprinting(wantSprint);
             if (d > 3.5) {
-                if (me.tickCount % 10 == 0) me.getNavigation().moveTo(p, d > 10 ? 1.35 : 1.0);
+                if (me.tickCount % 10 == 0) me.getNavigation().moveTo(p, d > 12 ? 1.4 : 1.05);
             } else {
                 me.getNavigation().stop();
+                net.minecraft.world.phys.Vec3 eyes = p.getEyePosition();
+                net.minecraft.world.phys.Vec3 my = me.getEyePosition();
+                double dx = eyes.x - my.x, dz = eyes.z - my.z;
+                float yaw = (float) (Math.toDegrees(Math.atan2(-dz, dx)) - 90.0);
+                float diff = yaw - me.getYRot();
+                while (diff < -180) diff += 360;
+                while (diff > 180) diff -= 360;
+                me.setYRot(me.getYRot() + diff * 0.2f);
                 me.getLookControl().setLookAt(p);
             }
             return null;
@@ -250,8 +253,6 @@ final class Actions {
             }
         }
     }
-
-    // ---------- Бой и еда ----------
 
     private String flee() {
         List<Monster> threats = Sense.threats(me);
@@ -313,7 +314,6 @@ final class Actions {
         }
     }
 
-    /** Охота, не уничтожая стадо и не трогая чужих животных. */
     private class Hunt implements Task {
         private Animal prey;
         private int linger;
@@ -340,15 +340,12 @@ final class Actions {
         return home != null && home.distSqr(p) < 24 * 24;
     }
 
-    // ---------- Добыча ----------
-
     private boolean exposed(BlockPos p) {
         for (Direction d : Direction.values())
             if (level().getBlockState(p.relative(d)).isAir()) return true;
         return false;
     }
 
-    /** Бревно считается частью дерева, только если над ним растут настоящие листья: постройки не трогаем. */
     private boolean naturalLog(BlockPos p) {
         if (!level().getBlockState(p).is(BlockTags.LOGS)) return false;
         for (BlockPos q : BlockPos.betweenClosed(p.offset(-2, 0, -2), p.offset(2, 7, 2))) {
@@ -371,7 +368,6 @@ final class Actions {
         return best;
     }
 
-    /** Ломает блок постепенно, лучшим инструментом. null = ещё ломаю. */
     private final class Breaker {
         private int progress;
 
@@ -450,7 +446,6 @@ final class Actions {
         }
     }
 
-    /** Ступенчатая шахта: по ней всегда можно подняться обратно. */
     private class Dig implements Task {
         private final Direction dir = me.getDirection();
         private BlockPos front;
@@ -489,8 +484,6 @@ final class Actions {
             return moved;
         }
     }
-
-    // ---------- Крафт, строительство, склад ----------
 
     private boolean place(BlockPos pos, BlockState state) {
         if (!level().getBlockState(pos).canBeReplaced()) return false;
@@ -563,7 +556,6 @@ final class Actions {
         return "некуда поставить " + name;
     }
 
-    /** Переплавка и готовка у настоящей печи; сама плавка ускоренная (5 секунд на предмет). */
     private class Smelt implements Task {
         private final Planner.Step step;
         private final Mover mover = new Mover();
@@ -600,7 +592,6 @@ final class Actions {
         }
     }
 
-    /** Ферма у воды возле дома: один шаг за раз (собрать, посадить, вспахать, найти семена). */
     private class Farm implements Task {
         private final Mover mover = new Mover();
         private BlockPos target;
@@ -636,7 +627,7 @@ final class Actions {
         private boolean tillable(BlockPos p, BlockPos home) {
             BlockState above = level().getBlockState(p.above());
             return level().getBlockState(p).is(BlockTags.DIRT) && (above.isAir() || above.is(Blocks.GRASS))
-                    && home.distSqr(p) > 36; // пол дома не перекапываем
+                    && home.distSqr(p) > 36;
         }
 
         private BlockPos choose(BlockPos water, BlockPos home) {
@@ -677,7 +668,6 @@ final class Actions {
         }
     }
 
-    /** Идёт за хозяином и бьёт тех, кто к нему подобрался. */
     private class Guard implements Task {
         private final Follow follow = new Follow();
         public String tick() {
@@ -721,7 +711,7 @@ final class Actions {
 
     private BlockPos chooseSite(Blueprint b) {
         BlockPos anchor = Sense.pos(mind().memory.fact("buildAnchor"));
-        int min = anchor == null ? 0 : 8; // не строить поверх дома игрока
+        int min = anchor == null ? 0 : 8;
         if (anchor == null) anchor = me.blockPosition();
         for (int r = min; r <= 32; r += 2)
             for (int dx = -r; dx <= r; dx += 2)
@@ -794,10 +784,9 @@ final class Actions {
                     stack.shrink(1);
                     return null;
                 }
-                // Мешаю сам себе или кто-то зашёл на место: вернуться в центр и повторить (ограничено тайм-аутом)
                 if (!optional) { inside = false; mover = new Mover(); return null; }
             }
-            if (waiting) return ""; // материалы кончились: планировщик добудет ещё
+            if (waiting) return "";
             mind().memory.learn("home", Sense.text(center));
             BlockPos chest = site.offset(plan.width - 2, 0, plan.depth - 2);
             mind().memory.learn("chest", Sense.text(chest));

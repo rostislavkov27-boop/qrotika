@@ -23,7 +23,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** Восприятие: превращает мир Minecraft в Percept для мозга. */
 final class Sense {
     static List<Monster> threats(CompanionEntity me) {
         List<Monster> list = me.level().getEntitiesOfClass(Monster.class, me.getBoundingBox().inflate(14, 6, 14),
@@ -53,7 +52,6 @@ final class Sense {
             Map.entry("chicken", "курица"), Map.entry("rabbit", "кролик"), Map.entry("wolf", "волк"),
             Map.entry("horse", "лошадь"), Map.entry("villager", "житель"), Map.entry("bat", "летучая мышь"));
 
-    /** Замечает важное рядом и запоминает, где это было. Только то, что действительно видно. */
     static void observe(CompanionEntity me) {
         ServerLevel level = (ServerLevel) me.level();
         Map<String, BlockPos> found = new LinkedHashMap<>();

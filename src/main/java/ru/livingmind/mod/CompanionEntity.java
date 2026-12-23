@@ -51,7 +51,6 @@ import java.util.concurrent.CompletableFuture;
 import java.nio.file.Path;
 import java.util.UUID;
 
-/** Тело компаньона. Все изменения мира происходят здесь, в серверном потоке. */
 public class CompanionEntity extends PathfinderMob {
     final SimpleContainer inventory = new SimpleContainer(36);
     final Body body = new Body(this);
@@ -70,12 +69,15 @@ public class CompanionEntity extends PathfinderMob {
     private int gestureTicks, ownerTicks;
     private boolean greeted, aiBusy, aiWarned;
 
+    private float targetYaw = 0, targetPitch = 0;
+
     public CompanionEntity(EntityType<? extends PathfinderMob> type, Level level) {
         super(type, level);
         setPersistenceRequired();
         ((GroundPathNavigation) getNavigation()).setCanOpenDoors(true);
-        // В руке лишь копия предмета из инвентаря; броню роняем сами при гибели
         for (EquipmentSlot slot : EquipmentSlot.values()) setDropChance(slot, 0f);
+        this.targetYaw = getYRot();
+        this.targetPitch = getXRot();
     }
 
     static AttributeSupplier.Builder attributes() {
@@ -137,7 +139,6 @@ public class CompanionEntity extends PathfinderMob {
         mind().spoke(text);
     }
 
-    /** Любое обращение игрока: дела выполняются сразу, болтовня идёт в модель, если она включена. */
     void hear(ServerPlayer player, String text) {
         String who = player.getGameProfile().getName();
         Percept p = Sense.look(this);
@@ -174,14 +175,12 @@ public class CompanionEntity extends PathfinderMob {
             if (answer.action() != null) {
                 Goal before = m.order;
                 String result = m.act(answer.action(), who, Sense.look(this));
-                // Если поручение не принято, объясняем почему
                 if (m.order == before && answer.action().ordinal() >= Chat.Intent.EXPLORE.ordinal()
                         && answer.action().ordinal() <= Chat.Intent.COOK.ordinal()) say(result);
             }
         }));
     }
 
-    /** Реакция на событие в жизни игрока. */
     void react(String key, String player) {
         if (!enabled || level().getGameTime() - lastReaction < 200) return;
         lastReaction = level().getGameTime();
@@ -193,7 +192,6 @@ public class CompanionEntity extends PathfinderMob {
         say(mind().phrase(key, player, lastPercept != null ? lastPercept : Sense.look(this)));
     }
 
-    /** Собственная инициатива: приветствие, замечания о мире, вопросы. */
     private void socialize() {
         ServerPlayer owner = owner();
         if (owner == null) {
@@ -210,7 +208,7 @@ public class CompanionEntity extends PathfinderMob {
             return;
         }
         String key = chatter.remark(lastPercept, Settings.get().chatter);
-        if (key != null && level().getGameTime() - lastSpoke > 200) say(mind().phrase(key, who, lastPercept));
+        if (key != null && level().getGameTime() - lastSpoke > 200 + random.nextInt(80)) say(mind().phrase(key, who, lastPercept));
     }
 
     private void gestures() {
@@ -233,7 +231,6 @@ public class CompanionEntity extends PathfinderMob {
         }
     }
 
-    /** Ставит факелы в тёмных пещерах, но только на природных блоках. */
     private void lightUp() {
         BlockPos pos = blockPosition();
         if (level().canSeeSky(pos) || level().getBrightness(LightLayer.BLOCK, pos) >= 5) return;
@@ -252,6 +249,40 @@ public class CompanionEntity extends PathfinderMob {
             body.tick();
             keepChunkLoaded();
             gestures();
+
+            float diffYaw = targetYaw - getYRot();
+            while (diffYaw < -180) diffYaw += 360;
+            while (diffYaw > 180) diffYaw -= 360;
+            setYRot(getYRot() + diffYaw * 0.14f);
+
+            float diffPitch = targetPitch - getXRot();
+            while (diffPitch < -180) diffPitch += 360;
+            while (diffPitch > 180) diffPitch -= 360;
+            setXRot(getXRot() + diffPitch * 0.14f);
+
+            ServerPlayer owner = owner();
+            if (tickCount % 20 == 0) {
+                if (owner != null && !enabled) {
+                    net.minecraft.world.phys.Vec3 eyes = owner.getEyePosition();
+                    net.minecraft.world.phys.Vec3 my = getEyePosition();
+                    double dx = eyes.x - my.x, dz = eyes.z - my.z;
+                    targetYaw = (float) (Math.toDegrees(Math.atan2(-dz, dx)) - 90.0);
+                    targetPitch = (float) (-Math.toDegrees(Math.atan2(eyes.y - my.y, Math.sqrt(dx * dx + dz * dz))));
+                    targetPitch = Math.clamp(targetPitch, -40, 40);
+                } else if (owner != null && m.current == Goal.IDLE && distanceTo(owner) < 10 && tickCount % 60 == 0) {
+                    net.minecraft.world.phys.Vec3 eyes = owner.getEyePosition();
+                    net.minecraft.world.phys.Vec3 my = getEyePosition();
+                    double dx = eyes.x - my.x, dz = eyes.z - my.z;
+                    targetYaw = (float) (Math.toDegrees(Math.atan2(-dz, dx)) - 90.0);
+                    targetPitch = (float) (-Math.toDegrees(Math.atan2(eyes.y - my.y, Math.sqrt(dx * dx + dz * dz))));
+                    targetPitch = Math.clamp(targetPitch, -30, 30);
+                } else if (tickCount % 100 == 0 && m.current == Goal.IDLE) {
+                    targetYaw = getYRot() + (random.nextFloat() - 0.5f) * 80f;
+                    targetPitch = getXRot() + (random.nextFloat() - 0.5f) * 30f;
+                    targetPitch = Math.clamp(targetPitch, -45, 45);
+                }
+            }
+
             if (!enabled) {
                 getNavigation().stop();
                 return;
@@ -272,14 +303,12 @@ public class CompanionEntity extends PathfinderMob {
                 lightUp();
             }
         } catch (RuntimeException e) {
-            // Ошибка ИИ не должна ронять сервер: отключаем компаньона и пишем в лог
             enabled = false;
             com.mojang.logging.LogUtils.getLogger().error("Сбой ИИ компаньона {}", mindName, e);
             say("У меня сбой. Подробности в логе; включить снова: /lm enable on");
         }
     }
 
-    /** Держим область 3x3: иначе в соседнем чанке без игрока он перестанет «тикать». */
     private void keepChunkLoaded() {
         ChunkPos now = chunkPosition();
         if (now.equals(forced)) return;
@@ -305,7 +334,7 @@ public class CompanionEntity extends PathfinderMob {
     }
 
     @Override
-    public void remove(RemovalReason reason) {
+    public void remove(net.minecraft.world.entity.RemovalReason reason) {
         if (!level().isClientSide && reason.shouldDestroy()) releaseChunk();
         super.remove(reason);
     }
@@ -335,7 +364,7 @@ public class CompanionEntity extends PathfinderMob {
     }
 
     @Override
-    protected InteractionResult mobInteract(Player player, InteractionHand hand) {
+    public InteractionResult mobInteract(Player player, InteractionHand hand) {
         if (hand != InteractionHand.MAIN_HAND) return InteractionResult.PASS;
         if (!level().isClientSide && (ownerId == null || ownerId.equals(player.getUUID()) || player.hasPermissions(2)))
             openInventory(player);
@@ -356,7 +385,7 @@ public class CompanionEntity extends PathfinderMob {
         tag.putBoolean("Enabled", enabled);
         tag.putString("MindName", mindName);
         if (ownerId != null) tag.putUUID("OwnerId", ownerId);
-        saveMind(); // память пишется вместе с автосохранением мира
+        saveMind();
     }
 
     @Override

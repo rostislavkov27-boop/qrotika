@@ -2,7 +2,6 @@ package ru.livingmind.brain;
 
 import java.util.*;
 
-/** Запас реплик на случай, когда языковая модель не подключена. Подряд одно и то же не повторяет. */
 public final class Phrases {
     private static final Map<String, String[]> BANK = new HashMap<>();
     private static void p(String key, String variants) { BANK.put(key, variants.split("\\|")); }

@@ -15,7 +15,7 @@ import net.minecraft.world.entity.NeutralMob;
 import net.minecraft.world.entity.ai.goal.target.NearestAttackableTargetGoal;
 import net.minecraft.world.entity.monster.Monster;
 import net.minecraftforge.event.RegisterCommandsEvent;
-import net.minecraftforge.event.ServerChatEvent;
+import net.minecraftforge.event.entity.player.PlayerChatEvent;
 import net.minecraftforge.event.entity.EntityJoinLevelEvent;
 import net.minecraftforge.event.entity.living.LivingDeathEvent;
 import net.minecraftforge.event.entity.player.AdvancementEvent;
@@ -32,7 +32,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.function.BiConsumer;
 
-/** Чат, команды и враждебность мобов к компаньону. */
 @Mod.EventBusSubscriber(modid = LivingMindMod.ID)
 public final class Events {
     private static List<CompanionEntity> companions(ServerLevel level) {
@@ -40,10 +39,9 @@ public final class Events {
     }
 
     @SubscribeEvent
-    public static void chat(ServerChatEvent event) {
+    public static void chat(PlayerChatEvent event) {
         ServerPlayer player = event.getPlayer();
-        String text = event.getRawText();
-        // Отвечаем после того, как сообщение игрока появится в чате
+        String text = event.getMessage();
         player.server.execute(() -> {
             for (ServerLevel level : player.server.getAllLevels())
                 for (CompanionEntity c : companions(level)) {
@@ -91,7 +89,6 @@ public final class Events {
         root.then(Commands.literal("spawn").executes(c -> spawn(c, "Искра"))
                 .then(Commands.argument("name", StringArgumentType.greedyString())
                         .executes(c -> spawn(c, StringArgumentType.getString(c, "name")))));
-        // Команды идут через тот же разбор речи, что и чат: компаньон может отказаться и объяснить почему
         String[][] phrases = {{"come", "подойди ко мне"}, {"follow", "следуй за мной"}, {"stay", "жди здесь"},
                 {"explore", "исследуй"}, {"build", "построй дом"}, {"free", "свободен"}, {"myhome", "это мой дом"},
                 {"guard", "охраняй меня"}, {"wood", "добудь дерева"}, {"stone", "добудь камня"}, {"iron", "добудь железо"},
@@ -124,8 +121,10 @@ public final class Events {
             return 1;
         }));
         root.then(Commands.literal("inv").executes(c -> with(c, (player, e) -> e.openInventory(player))));
-        root.then(Commands.literal("mind").executes(c -> with(c, (player, e) ->
-                Net.send(player, e.mind().report(Sense.look(e))))));
+        root.then(Commands.literal("mind").executes(c -> with(c, (player, e) -> {
+            Net.sendGui(player, e);
+            return 1;
+        })));
         root.then(Commands.literal("journal").executes(c -> with(c, (player, e) -> {
             List<String> all = e.mind().report(Sense.look(e));
             Net.send(player, all.subList(Math.max(0, all.indexOf("== Журнал ==")), all.size()));
@@ -141,7 +140,6 @@ public final class Events {
         event.getDispatcher().register(root);
     }
 
-    /** /lm ai — проверить связь; /lm ai ollama|anthropic|openai|off [модель] — переключить. */
     private static int ai(CommandContext<CommandSourceStack> c, String kind, String model) {
         CommandSourceStack source = c.getSource();
         if (!source.getServer().isSingleplayer() && !source.hasPermission(2)) {

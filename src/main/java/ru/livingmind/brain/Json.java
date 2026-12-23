@@ -40,7 +40,6 @@ public final class Json {
     private int i;
     private Json(String s) { this.s = s; }
 
-    /** Бросает RuntimeException на повреждённых данных. */
     public static Object parse(String text) {
         Json p = new Json(text);
         Object v = p.value();

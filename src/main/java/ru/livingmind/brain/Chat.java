@@ -5,11 +5,9 @@ import java.util.Locale;
 /** Разбор русской (и простой английской) речи по ключевым словам. */
 public final class Chat {
     public enum Intent {
-        // команды и вопросы о деле: выполняются всегда без языковой модели
         FOLLOW, STAY, COME, STOP, EXPLORE, CAVE, BUILD, WOOD, STONE, IRON, FARM, COOK, GUARD, GIVE, MY_HOME,
         JUMP, CROUCH, DANCE, STATUS, WHY, REMEMBER, RECALL, INVENTORY, WHERE, PLANS, ABOUT_ME, MY_NAME,
         NOTE, SEE, POSITION,
-        // разговор: отдаётся модели, если она есть
         GREET, HOW_ARE_YOU, GOOD, SAD, WHO, YOU_LIKE, JOKE, STORY, LOVE, BYE, NIGHT, MORNING, HELP, YES, NO,
         LAUGH, BORED, WEATHER, THANKS, SCOLD, UNKNOWN;
 
@@ -36,7 +34,6 @@ public final class Chat {
         String t = " " + lower.replaceAll("[^\\p{L}\\p{N}]+", " ").trim() + " ";
         boolean near = has(t, "моим домом", "моего дома", "рядом со мной", "my house", "my home");
 
-        // Личное: что запомнить о человеке
         String arg;
         if (!(arg = after(raw, lower, "меня зовут ")).isEmpty()) return new Parsed(Intent.NOTE, near, "имя=" + arg);
         if (!has(t, "тебя ") && !(arg = after(raw, lower, "я не люблю ")).isEmpty()) return new Parsed(Intent.NOTE, near, "не любит=" + arg);

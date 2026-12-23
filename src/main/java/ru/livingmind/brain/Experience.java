@@ -13,11 +13,9 @@ public final class Experience {
         s.fail++;
         s.streak++;
         s.lastError = why;
-        // 30 с, 1 мин, 2 мин ... максимум 16 мин: никаких бесконечных повторов
         s.blockedUntil = time + (600L << Math.min(5, s.streak - 1));
     }
 
-    /** Отложить занятие, в котором сейчас нечего делать. Это не ошибка. */
     public void pause(String key, long until) {
         stats.computeIfAbsent(key, k -> new Stat()).blockedUntil = until;
     }
@@ -27,13 +25,11 @@ public final class Experience {
         return s != null && s.blockedUntil > time;
     }
 
-    /** Множитель привлекательности 0.5..1.5; без опыта ровно 1. */
     public double weight(String key) {
         Stat s = stats.get(key);
         return s == null ? 1.0 : 0.5 + (s.ok + 1.0) / (s.ok + s.fail + 2.0);
     }
 
-    /** Выбор из двух способов: тот, что не на паузе и чаще получался. */
     public String best(String first, String second, long time) {
         boolean a = blocked(first, time), b = blocked(second, time);
         if (a != b) return a ? second : first;
