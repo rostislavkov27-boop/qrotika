@@ -5,6 +5,7 @@ public final class Chatter {
     private boolean started, night, rain;
     private long nextAllowed, nextIdle;
 
+    /** Возвращает ключ реплики или null. level: quiet, normal, talkative. */
     public String remark(Percept p, String level) {
         if (!started) {
             started = true;

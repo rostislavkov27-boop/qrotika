@@ -90,6 +90,31 @@ public class BrainTest {
         creeper.inv.put("stone_sword", 1);
         check(m.think(creeper) == Goal.FLEE, "от крипера всегда отходит");
 
+        // Решения не скачут: начатое не бросается ради чуть лучшего
+        Mind s = new Mind("С", 11);
+        Percept q0 = calm();
+        Goal started = s.think(q0);
+        int changes = 0;
+        for (int tick = 10; tick < 300; tick += 10) {
+            Percept q1 = calm(); q1.time = 1000 + tick; q1.playerNear = tick % 40 == 0; q1.night = false;
+            if (s.think(q1) != started) changes++;
+        }
+        check(changes == 0, "не меняет занятие каждую секунду: " + changes);
+        Percept alarm = calm(); alarm.time = 1310; alarm.threats = 1; alarm.threatDistance = 5; alarm.creeper = true;
+        check(s.think(alarm) == Goal.FLEE, "но на опасность реагирует сразу");
+
+        // Очередь чата: порядок и задержка
+        ReplyQueue<String> rq = new ReplyQueue<>();
+        rq.add("первый", 100, 40);
+        rq.add("второй", 101, 10);
+        check(rq.take(100).isEmpty() && rq.take(139).isEmpty(), "не раньше срока");
+        check(rq.take(140).equals(List.of("первый")), "сначала первый");
+        check(rq.take(147).isEmpty() && rq.take(148).equals(List.of("второй")), "порядок сохранён");
+
+        // Окно: вкладки получают данные
+        Mind.Panel panel = s.panel(calm());
+        check(panel.info().contains("# Потребности") && panel.memory().contains("# Последние события"), "вкладки");
+
         // Ошибки: неудачное занятие временно откладывается
         Mind n = new Mind("Б", 7);
         Goal first = n.think(calm());

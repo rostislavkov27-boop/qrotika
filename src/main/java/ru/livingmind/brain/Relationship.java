@@ -1,34 +1,36 @@
 package ru.livingmind.brain;
 
-import java.util.*;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
+/** История отношений с одним игроком: не только число, но и что именно происходило. */
 public final class Relationship {
-    private final Map<String, Double> facts = new LinkedHashMap<>();
+    private double trust = 30;
+    private final Map<String, Integer> history = new LinkedHashMap<>();
 
-    public void record(String key, double value) {
-        facts.merge(key, value, Double::sum);
-    }
+    public double trust() { return trust; }
+    public int times(String event) { return history.getOrDefault(event, 0); }
 
-    public double trust() {
-        double t = facts.getOrDefault("done", 0.0) + facts.getOrDefault("gift", 0.0) + facts.getOrDefault("thanks", 0.0)
-                + facts.getOrDefault("talk", 0.0);
-        t += facts.getOrDefault("order", 0.0);
-        t -= facts.getOrDefault("conflict", 0.0);
-        return Math.max(0, Math.min(100, t * 10));
+    public void record(String event, double delta) {
+        history.merge(event, 1, Integer::sum);
+        trust = Math.max(0, Math.min(100, trust + delta));
     }
 
     public String describe() {
-        double t = trust();
-        if (t > 70) return "очень доверяю (" + Math.round(t) + ")";
-        if (t > 40) return "доверие (" + Math.round(t) + ")";
-        if (t > 10) return "neutral (" + Math.round(t) + ")";
-        return "напряжённо (" + Math.round(t) + ")";
+        return "доверие " + Math.round(trust) + "/100; разговоров " + times("talk") + ", поручений " + times("order")
+                + ", благодарностей " + times("thanks") + ", ссор " + times("conflict");
     }
 
-    Map<String, Object> save() { return new LinkedHashMap<>(facts); }
+    Map<String, Object> save() {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("trust", trust);
+        m.put("history", new LinkedHashMap<>(history));
+        return m;
+    }
 
     void load(Map<?, ?> m) {
-        facts.clear();
-        m.forEach((k, v) -> { if (v instanceof Number n) facts.put((String) k, n.doubleValue()); });
+        trust = ((Number) m.get("trust")).doubleValue();
+        history.clear();
+        ((Map<?, ?>) m.get("history")).forEach((k, v) -> history.put((String) k, ((Number) v).intValue()));
     }
 }

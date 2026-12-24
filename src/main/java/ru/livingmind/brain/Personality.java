@@ -4,6 +4,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Random;
 
+/** Черты характера 0..1: уникальны при рождении и медленно меняются от опыта. */
 public final class Personality {
     public static final String[] TRAITS = {"curiosity", "caution", "independence", "friendliness", "confidence"};
     private static final String[] NAMES = {"любопытство", "осторожность", "самостоятельность", "дружелюбие", "уверенность"};

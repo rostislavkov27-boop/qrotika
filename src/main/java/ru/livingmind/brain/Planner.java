@@ -2,6 +2,7 @@ package ru.livingmind.brain;
 
 import java.util.*;
 
+/** Регрессионный планировщик: от желаемого назад к тому, что надо добыть и сделать. */
 public final class Planner {
     public enum Kind { GATHER, CRAFT, SMELT }
     public record Step(Kind kind, String item, int count) {
@@ -76,8 +77,10 @@ public final class Planner {
         if (r.table() && !table) { need("table", 1); table = true; }
         int times = (missing + r.yield() - 1) / r.yield();
         if (r.smelt() && !furnace) { need("furnace", 1); furnace = true; }
+        // Порядок важен: сначала все доски для этого рецепта и его палок
         r.in().forEach((in, c) -> need(in, c * times));
         if (r.smelt()) {
+            // Топливо: уголь, если он уже есть, иначе доски (их всегда можно добыть)
             if (inv.getOrDefault("coal", 0) >= coalFor(times)) need("coal", coalFor(times));
             else need("planks", planksFor(times));
         }
@@ -88,7 +91,7 @@ public final class Planner {
     private void tool() {
         if (inv.getOrDefault("wood_pickaxe", 0) + inv.getOrDefault("stone_pickaxe", 0) + inv.getOrDefault("iron_pickaxe", 0) > 0) return;
         need("wood_pickaxe", 1);
-        inv.merge("wood_pickaxe", 1, Integer::sum);
+        inv.merge("wood_pickaxe", 1, Integer::sum); // инструмент не расходуется
     }
 
     private void stoneTool() {

@@ -7,7 +7,7 @@ public final class Memory {
     public record Episode(long day, String type, String text, int importance) {}
 
     static final int MAX_EPISODES = 3000;
-    final List<String> pending = new ArrayList<>();
+    final List<String> pending = new ArrayList<>(); // ждёт дозаписи в вечную историю
     private final List<Episode> episodes = new ArrayList<>();
     private final Map<String, String> facts = new LinkedHashMap<>();
     private final List<String> talk = new ArrayList<>();
@@ -16,6 +16,7 @@ public final class Memory {
         episodes.add(new Episode(time / 24000, type, text, importance));
         pending.add("день " + time / 24000 + ": " + text.replace('\n', ' '));
         if (episodes.size() > MAX_EPISODES) {
+            // Забываем самое неважное, начиная с самого старого; важное остаётся.
             int victim = 0;
             for (int i = 1; i < episodes.size() - 1; i++)
                 if (episodes.get(i).importance() < episodes.get(victim).importance()) victim = i;

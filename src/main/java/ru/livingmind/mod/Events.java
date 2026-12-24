@@ -15,7 +15,11 @@ import net.minecraft.world.entity.NeutralMob;
 import net.minecraft.world.entity.ai.goal.target.NearestAttackableTargetGoal;
 import net.minecraft.world.entity.monster.Monster;
 import net.minecraftforge.event.RegisterCommandsEvent;
-import net.minecraftforge.event.entity.player.PlayerChatEvent;
+import net.minecraftforge.event.ServerChatEvent;
+import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.event.server.ServerStoppedEvent;
+import net.minecraftforge.eventbus.api.EventPriority;
+import ru.livingmind.brain.ReplyQueue;
 import net.minecraftforge.event.entity.EntityJoinLevelEvent;
 import net.minecraftforge.event.entity.living.LivingDeathEvent;
 import net.minecraftforge.event.entity.player.AdvancementEvent;
@@ -30,28 +34,48 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.UUID;
 import java.util.function.BiConsumer;
 
+/** Чат, команды и враждебность мобов к компаньону. */
 @Mod.EventBusSubscriber(modid = LivingMindMod.ID)
 public final class Events {
     private static List<CompanionEntity> companions(ServerLevel level) {
         return new ArrayList<>(level.getEntities(LivingMindMod.COMPANION.get(), e -> e.isAlive()));
     }
 
-    @SubscribeEvent
-    public static void chat(PlayerChatEvent event) {
+    private record Heard(UUID player, String text) {}
+    private static final ReplyQueue<Heard> HEARD = new ReplyQueue<>();
+
+    /**
+     * Событие чата приходит ДО того, как сообщение игрока показано всем. Поэтому здесь его только
+     * откладываем, а обрабатываем через полсекунды из тика сервера.
+     */
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public static void chat(ServerChatEvent event) {
         ServerPlayer player = event.getPlayer();
-        String text = event.getMessage();
-        player.server.execute(() -> {
-            for (ServerLevel level : player.server.getAllLevels())
+        HEARD.add(new Heard(player.getUUID(), event.getRawText()), player.server.getTickCount(), 10);
+    }
+
+    @SubscribeEvent
+    public static void serverTick(TickEvent.ServerTickEvent event) {
+        if (event.phase != TickEvent.Phase.END || HEARD.isEmpty()) return;
+        for (Heard heard : HEARD.take(event.getServer().getTickCount())) {
+            ServerPlayer player = event.getServer().getPlayerList().getPlayer(heard.player());
+            if (player == null) continue;
+            String text = heard.text();
+            for (ServerLevel level : event.getServer().getAllLevels())
                 for (CompanionEntity c : companions(level)) {
                     boolean named = text.toLowerCase(Locale.ROOT).contains(c.mindName.toLowerCase(Locale.ROOT));
                     boolean near = c.level() == player.level() && c.distanceTo(player) <= 16;
                     boolean mine = c.ownerId == null || c.ownerId.equals(player.getUUID());
                     if (c.enabled && mine && (Settings.get().answerEverything || named || near)) c.hear(player, text);
                 }
-        });
+        }
     }
+
+    @SubscribeEvent
+    public static void stopped(ServerStoppedEvent event) { HEARD.clear(); }
 
     private static void react(ServerPlayer player, String key) {
         for (ServerLevel level : player.server.getAllLevels())
@@ -89,6 +113,7 @@ public final class Events {
         root.then(Commands.literal("spawn").executes(c -> spawn(c, "Искра"))
                 .then(Commands.argument("name", StringArgumentType.greedyString())
                         .executes(c -> spawn(c, StringArgumentType.getString(c, "name")))));
+        // Команды идут через тот же разбор речи, что и чат: компаньон может отказаться и объяснить почему
         String[][] phrases = {{"come", "подойди ко мне"}, {"follow", "следуй за мной"}, {"stay", "жди здесь"},
                 {"explore", "исследуй"}, {"build", "построй дом"}, {"free", "свободен"}, {"myhome", "это мой дом"},
                 {"guard", "охраняй меня"}, {"wood", "добудь дерева"}, {"stone", "добудь камня"}, {"iron", "добудь железо"},
@@ -121,10 +146,8 @@ public final class Events {
             return 1;
         }));
         root.then(Commands.literal("inv").executes(c -> with(c, (player, e) -> e.openInventory(player))));
-        root.then(Commands.literal("mind").executes(c -> with(c, (player, e) -> {
-            Net.sendGui(player, e);
-            return 1;
-        })));
+        root.then(Commands.literal("mind").executes(c -> with(c, (player, e) ->
+                Net.send(player, e.mind().report(Sense.look(e))))));
         root.then(Commands.literal("journal").executes(c -> with(c, (player, e) -> {
             List<String> all = e.mind().report(Sense.look(e));
             Net.send(player, all.subList(Math.max(0, all.indexOf("== Журнал ==")), all.size()));
@@ -140,6 +163,7 @@ public final class Events {
         event.getDispatcher().register(root);
     }
 
+    /** /lm ai — проверить связь; /lm ai ollama|anthropic|openai|off [модель] — переключить. */
     private static int ai(CommandContext<CommandSourceStack> c, String kind, String model) {
         CommandSourceStack source = c.getSource();
         if (!source.getServer().isSingleplayer() && !source.hasPermission(2)) {

@@ -17,11 +17,12 @@ public final class Mind {
     public Goal order;
     public boolean autonomy = true;
     public String giveWhat = "food";
-    public Chat.Intent gesture;
+    public Chat.Intent gesture; // тело выполнит и обнулит
+    /** Поиск по всей истории; подключается телом. */
     public java.util.function.Function<String, List<String>> history = query -> List.of();
     private final Phrases phrases = new Phrases();
     private int orderTarget;
-    private long orderUntil, born = -1;
+    private long orderUntil, born = -1, since;
     private String lastTopic = "";
     private List<DecisionEngine.Option> lastRanking = List.of();
 
@@ -39,12 +40,75 @@ public final class Mind {
         needs.update(p, current);
         finishOrder(p);
         lastRanking = DecisionEngine.rank(this, p);
-        DecisionEngine.Option top = lastRanking.get(0);
+        DecisionEngine.Option top = commit(lastRanking, p);
+        if (top.goal() != current) since = p.time;
         if (top.goal() != current)
             memory.remember(p.time, "goal", "Решил: " + top.goal().title + " — " + top.reason(), order == top.goal() ? 4 : 2);
         current = top.goal();
         reason = top.reason();
         return current;
+    }
+
+    /**
+     * Начатое занятие не бросается ради чуть более привлекательного: держимся за него 15 секунд,
+     * если только новое не срочное (опасность, голод, поручение) или не намного важнее.
+     */
+    private DecisionEngine.Option commit(List<DecisionEngine.Option> ranking, Percept p) {
+        DecisionEngine.Option top = ranking.get(0);
+        Goal t = top.goal();
+        if (t == current || t == Goal.FLEE || t == Goal.FIGHT || t == Goal.EAT || t == order) return top;
+        long hold = current == Goal.IDLE ? 100 : 300;
+        if (p.time - since >= hold) return top;
+        for (DecisionEngine.Option o : ranking)
+            if (o.goal() == current && current != Goal.FLEE && current != Goal.FIGHT && top.score() < o.score() + 20) return o;
+        return top;
+    }
+
+    /** Содержимое вкладок «Информация» и «Память». Строки с "# " — заголовки. */
+    public record Panel(List<String> info, List<String> memory) {}
+
+    public Panel panel(Percept p) {
+        List<String> i = new ArrayList<>();
+        i.add("# Сейчас");
+        i.add(current.title);
+        i.add("Почему: " + reason);
+        i.add("Поручение: " + (order == null ? "нет" : order.title));
+        i.add("Режим: " + (order == Goal.FOLLOW ? "идёт за вами" : order == Goal.STAY ? "ждёт на месте"
+                : order == Goal.GUARD ? "охраняет вас" : autonomy ? "самостоятельный" : "только по просьбе"));
+        List<Planner.Step> steps = plan(current, p);
+        if (!steps.isEmpty()) {
+            i.add("# Следующие шаги");
+            for (Planner.Step s : steps.subList(0, Math.min(5, steps.size()))) i.add("- " + s.describe());
+        }
+        i.add("# Потребности");
+        i.add("Еда: " + level((20 - p.hunger) * 5));
+        i.add("Безопасность: " + (p.threats > 0 ? "высокая, рядом враги" : p.night && !p.atHome ? "средняя, ночь вне дома" : "спокойно"));
+        i.add("Исследование: " + level(needs.explore));
+        i.add("Общение: " + level(needs.social));
+        i.add("Уют: " + level(needs.comfort));
+        i.add("# Планы");
+        i.addAll(projects(p));
+        i.add("# Личность");
+        i.add(personality.describe());
+        i.add(relationship.describe());
+
+        List<String> m = new ArrayList<>();
+        m.add("# Что я знаю о вас");
+        memory.facts().forEach((k, v) -> { if (k.startsWith("игрок ")) m.add(k.substring(6) + ": " + v); });
+        m.add("# Места");
+        memory.facts().forEach((k, v) -> {
+            if (k.startsWith("место ")) m.add(k.substring(6) + ": " + v);
+            else if (k.equals("home")) m.add("мой дом: " + v);
+            else if (k.equals("playerHome")) m.add("ваш дом: " + v);
+            else if (k.equals("farm")) m.add("ферма: " + v);
+        });
+        m.add("# Последние события");
+        for (Memory.Episode e : memory.recent(40, 3)) m.add("День " + e.day() + ". " + e.text());
+        return new Panel(i, m);
+    }
+
+    private static String level(double value) {
+        return value > 66 ? "сильная" : value > 33 ? "заметная" : "спокойная";
     }
 
     private void finishOrder(Percept p) {
@@ -62,6 +126,7 @@ public final class Mind {
         }
     }
 
+    /** Первый шаг плана выполняется телом; после него план строится заново. */
     public List<Planner.Step> plan(Goal g, Percept p) {
         Map<String, Integer> want = new LinkedHashMap<>();
         switch (g) {
@@ -132,7 +197,7 @@ public final class Mind {
         order = g;
         if (g != null) {
             relationship.record("order", 0.5);
-            experience.record(g.name(), true, "", p.time);
+            experience.record(g.name(), true, "", p.time); // новая просьба снимает паузу
             if (g == Goal.STOCK_WOOD) orderTarget = p.count("log") + 16;
             if (g == Goal.STOCK_STONE) orderTarget = p.count("cobble") + 24;
             if (g == Goal.EXPLORE) orderUntil = p.time + 3600;
@@ -140,6 +205,7 @@ public final class Mind {
         }
     }
 
+    /** free = это болтовня, её лучше отдать языковой модели; text тогда запасной ответ. */
     public record Reply(String text, boolean free) {}
 
     public Reply hear(String player, String text, Percept p) {
@@ -151,12 +217,14 @@ public final class Mind {
         return new Reply(answer(player, parsed, p), parsed.intent().smallTalk());
     }
 
+    /** Вызывается, когда реплика действительно произнесена. */
     public void spoke(String text) { memory.said(name, text); }
 
     public String phrase(String key, String player, Percept p) {
         return phrases.pick(key, player, name, current.title, Math.round(p.health), p.hunger);
     }
 
+    /** Действие по просьбе языковой модели: тот же путь и те же проверки, что у команд. */
     public String act(Chat.Intent intent, String player, Percept p) {
         return answer(player, new Chat.Parsed(intent, false, ""), p);
     }
@@ -289,6 +357,7 @@ public final class Mind {
         return "Что именно искать? Я запоминаю железо, уголь, алмазы, золото, воду, лаву и деревни.";
     }
 
+    /** Долгие проекты: что уже сделано и что впереди. */
     public List<String> projects(Percept p) {
         List<String> out = new ArrayList<>();
         out.add(mark(memory.fact("home") != null) + "свой дом");

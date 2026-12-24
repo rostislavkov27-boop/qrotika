@@ -12,12 +12,14 @@ final class DecisionEngine {
         double caution = c.get("caution");
         boolean hasHome = m.memory.fact("home") != null;
 
+        // Выживание: не зависит ни от приказов, ни от настроек самостоятельности
         if (p.threats > 0 && p.threatDistance < 14) {
-            boolean run = p.health < 6 + caution * 6 || p.creeper
-                    || p.threats > (p.armed() ? 3 : 1);
+            boolean run = p.health < 6 + caution * 6 || p.creeper || p.threats > (p.armed() ? 3 : 1)
+                    || m.current == Goal.FLEE; // начал отходить — отходит, пока не оторвётся
             if (run) o.add(new Option(Goal.FLEE, 100, "враг слишком опасен для моего состояния"));
-            else if (p.threatDistance < 9) o.add(new Option(Goal.FIGHT, 90, "враг рядом, и я справлюсь"));
-            else o.add(new Option(Goal.FLEE, 60, "замечен враг, лучше держаться дальше"));
+            else if (p.threatDistance < 9 || (m.current == Goal.FIGHT && p.threatDistance < 12))
+                o.add(new Option(Goal.FIGHT, 90, "враг рядом, и я справлюсь"));
+            // далёкого слабого врага он просто держит в поле зрения, а не мечется
         }
         if (p.count("food") > 0 && (p.hunger <= 14 || (p.health < p.maxHealth && p.hunger < 18)))
             o.add(new Option(Goal.EAT, 85, "пора подкрепиться"));
@@ -58,7 +60,7 @@ final class DecisionEngine {
     private static void add(List<Option> o, Mind m, Percept p, Goal g, double base, String reason) {
         if (base <= 0 || m.experience.blocked(g.name(), p.time)) return;
         double score = base * m.experience.weight(g.name());
-        if (m.current == g) score += 8;
+        if (m.current == g) score += 8; // гистерезис: не метаться между занятиями
         o.add(new Option(g, score, reason));
     }
 }

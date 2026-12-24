@@ -48,15 +48,19 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Predicate;
 
+/**
+ * Исполнитель: превращает выбранное занятие в проверяемые действия.
+ * Задача возвращает null (ещё идёт), "" (успех) или причину неудачи.
+ */
 final class Actions {
     private interface Task { String tick(); }
-    private static final String PAUSE = "~";
+    private static final String PAUSE = "~"; // сейчас делать нечего: это не ошибка
 
     private final CompanionEntity me;
-    private final Map<BlockPos, Long> blacklist = new HashMap<>();
+    private final Map<BlockPos, Long> blacklist = new HashMap<>(); // куда не удалось добраться
     private Goal goal = Goal.IDLE;
     private Task task;
-    private int age;
+    private int age, pause;
     private BlockPos cracking;
 
     Actions(CompanionEntity me) { this.me = me; }
@@ -69,22 +73,31 @@ final class Actions {
         if (next == goal) return;
         goal = next;
         stop();
+        pause = urgent() ? 0 : 6 + me.getRandom().nextInt(10); // короткая заминка перед новым делом
     }
+
+    private boolean urgent() {
+        return goal == Goal.FLEE || goal == Goal.FIGHT || goal == Goal.FOLLOW || goal == Goal.GUARD || goal == Goal.COME;
+    }
+
+    /** Остановиться, не забывая, чем занимался (например, пока игрок смотрит меню). */
+    void halt() { stop(); }
 
     private void stop() {
         task = null;
         age = 0;
-        me.getNavigation().stop();
+        me.walker.stop();
+        if (me.isUsingItem()) me.stopUsingItem();
         if (cracking != null) level().destroyBlockProgress(me.getId(), cracking, -1);
         cracking = null;
     }
 
     void tick() {
         if (task == null) {
-            if (me.tickCount % 20 != 0 && goal != Goal.FLEE && goal != Goal.FIGHT) return;
+            if (pause > 0) { pause--; return; }
             task = create();
             age = 0;
-            if (task == null) return;
+            if (task == null) { pause = 20; return; }
         }
         String result = task.tick();
         boolean endless = goal == Goal.GUARD || goal == Goal.FOLLOW || goal == Goal.STAY || goal == Goal.REST || goal == Goal.IDLE;
@@ -98,6 +111,7 @@ final class Actions {
         }
         if (!endless) mind().result(goal, result.isEmpty(), result, now());
         stop();
+        if (!urgent()) pause = result.isEmpty() ? 5 + me.getRandom().nextInt(12) : 30;
     }
 
     private Task create() {
@@ -134,6 +148,7 @@ final class Actions {
         };
     }
 
+    /** Два способа добычи из недр; какой лучше, решает накопленный опыт. */
     private Task underground(String what, Predicate<BlockPos> visible, String missing) {
         if (nearest(visible, 6, 4, 4) != null) return new Mine(visible, 6, 4, 4, missing);
         String method = mind().experience.best(what + ":surface", what + ":dig", now());
@@ -145,6 +160,9 @@ final class Actions {
         };
     }
 
+    // ---------- Движение ----------
+
+    /** Подход к точке с обнаружением застревания. */
     private final class Mover {
         private double best = Double.MAX_VALUE;
         private int stale;
@@ -152,15 +170,12 @@ final class Actions {
         String go(Vec3 target, double reach, double speed) {
             double d = me.getEyePosition().distanceTo(target);
             if (d <= reach) {
-                me.getNavigation().stop();
+                me.walker.stop();
                 return "";
             }
-            if (d < 3.0) speed *= 0.55;
-            if (d < 1.5) speed *= 0.4;
             if (d < best - 0.5) { best = d; stale = 0; }
-            else if (++stale > 240) return "не могу туда пройти";
-            if (me.getNavigation().isDone() || me.tickCount % 10 == 0)
-                me.getNavigation().moveTo(target.x, target.y, target.z, speed);
+            else if (++stale > 160) return "не могу туда пройти";
+            me.walker.go(target, speed > 1.2);
             return null;
         }
     }
@@ -172,40 +187,37 @@ final class Actions {
     }
 
     private String stroll() {
-        if (me.getNavigation().isDone() && me.getRandom().nextInt(100) == 0) {
-            Vec3 v = LandRandomPos.getPos(me, 8, 4);
-            if (v != null) me.getNavigation().moveTo(v.x, v.y, v.z, 0.7);
+        // Без дела: редкие короткие прогулки с долгими остановками
+        if (me.walker.idle() && me.getRandom().nextInt(260) == 0) {
+            Vec3 v = LandRandomPos.getPos(me, 7, 3);
+            if (v != null) me.walker.go(v, false);
         }
         return null;
     }
 
     private String rest() {
-        me.getNavigation().stop();
+        me.walker.stop();
         ServerPlayer p = me.owner();
-        if (p != null && me.distanceTo(p) < 8) me.getLookControl().setLookAt(p);
+        if (p != null && me.distanceTo(p) < 6) me.gaze.at(p, Gaze.NOTICE, 10);
         return null;
     }
 
     private class Follow implements Task {
+        private boolean moving, running;
+
         public String tick() {
             ServerPlayer p = me.owner();
-            if (p == null) { me.getNavigation().stop(); return null; }
+            if (p == null) { me.walker.stop(); return null; }
             double d = me.distanceTo(p);
-            boolean wantSprint = d > 11;
-            if (wantSprint != me.isSprinting()) me.setSprinting(wantSprint);
-            if (d > 3.5) {
-                if (me.tickCount % 10 == 0) me.getNavigation().moveTo(p, d > 12 ? 1.4 : 1.05);
-            } else {
-                me.getNavigation().stop();
-                net.minecraft.world.phys.Vec3 eyes = p.getEyePosition();
-                net.minecraft.world.phys.Vec3 my = me.getEyePosition();
-                double dx = eyes.x - my.x, dz = eyes.z - my.z;
-                float yaw = (float) (Math.toDegrees(Math.atan2(-dz, dx)) - 90.0);
-                float diff = yaw - me.getYRot();
-                while (diff < -180) diff += 360;
-                while (diff > 180) diff -= 360;
-                me.setYRot(me.getYRot() + diff * 0.2f);
-                me.getLookControl().setLookAt(p);
+            // Разные пороги «начать» и «перестать», чтобы не топтаться на границе
+            if (d > 4.5) moving = true;
+            else if (d < 2.8) moving = false;
+            if (d > 9 || (p.isSprinting() && d > 6)) running = true;
+            else if (d < 5) running = false;
+            if (moving) me.walker.go(p.position(), running);
+            else {
+                me.walker.stop();
+                me.gaze.at(p, Gaze.NOTICE, 10);
             }
             return null;
         }
@@ -226,17 +238,37 @@ final class Actions {
         }
     }
 
+    /** Разведка держит выбранное направление и останавливается осмотреться, а не мечется. */
     private class Explore implements Task {
-        private final Mover mover = new Mover();
+        private Mover mover = new Mover();
+        private final double heading = me.getRandom().nextDouble() * Math.PI * 2;
         private Vec3 target;
+        private int legs, looking;
+
         public String tick() {
+            if (looking > 0) {
+                if (looking % 30 == 0) {
+                    double a = heading + (me.getRandom().nextDouble() - 0.5) * 3;
+                    me.gaze.at(me.getEyePosition().add(Math.cos(a) * 8, -0.5, Math.sin(a) * 8), Gaze.NOTICE, 28);
+                }
+                return --looking == 0 && legs >= 4 ? "" : null;
+            }
             if (target == null) {
-                target = LandRandomPos.getPos(me, 32, 8);
-                return target == null ? "некуда идти" : null;
+                Vec3 ahead = me.position().add(Math.cos(heading) * 40, 0, Math.sin(heading) * 40);
+                target = DefaultRandomPos.getPosTowards(me, 20, 7, ahead, Math.PI / 3);
+                if (target == null) target = LandRandomPos.getPos(me, 16, 7);
+                if (target == null) return "некуда идти";
+                mover = new Mover();
+                return null;
             }
             String r = mover.go(target, 3.0, 1.0);
-            if ("".equals(r)) notice();
-            return r;
+            if (r == null) return null;
+            if (!r.isEmpty()) return legs > 0 ? "" : r;
+            notice();
+            target = null;
+            legs++;
+            looking = 60 + me.getRandom().nextInt(50);
+            return null;
         }
 
         private void notice() {
@@ -254,12 +286,14 @@ final class Actions {
         }
     }
 
+    // ---------- Бой и еда ----------
+
     private String flee() {
         List<Monster> threats = Sense.threats(me);
         if (threats.isEmpty()) return "";
-        if (me.getNavigation().isDone() || me.tickCount % 20 == 0) {
+        if (me.walker.idle()) {
             Vec3 away = DefaultRandomPos.getPosAway(me, 16, 7, threats.get(0).position());
-            if (away != null) me.getNavigation().moveTo(away.x, away.y, away.z, 1.4);
+            if (away != null) me.walker.go(away, true);
         }
         return null;
     }
@@ -273,10 +307,11 @@ final class Actions {
         ItemStack sword = me.body.find("iron_sword");
         if (sword.isEmpty()) sword = me.body.find("stone_sword");
         equip(sword);
-        me.getLookControl().setLookAt(target);
-        if (me.distanceTo(target) > 2.3) {
-            if (me.tickCount % 10 == 0) me.getNavigation().moveTo(target, 1.2);
-        } else if (me.tickCount % 15 == 0) {
+        me.gaze.at(target, Gaze.WORK, 5);
+        double d = me.distanceTo(target);
+        if (d > 2.3) me.walker.go(target.position(), d > 4);
+        else me.walker.stop();
+        if (d <= 2.8 && me.tickCount % 13 == 0) {
             me.swing(InteractionHand.MAIN_HAND);
             if (me.doHurtTarget(target) && !sword.isEmpty()) sword.hurtAndBreak(1, me, e -> { });
         }
@@ -304,8 +339,13 @@ final class Actions {
             if (food.isEmpty()) food = me.body.find("bread");
             if (food.isEmpty()) food = me.body.find("food");
             if (food.isEmpty()) return "еда кончилась";
-            equip(food);
-            if (++ticks < 32) return null;
+            me.walker.stop();
+            if (ticks == 0) {
+                equip(food);
+                me.startUsingItem(InteractionHand.MAIN_HAND);
+            }
+            if (++ticks < 30) return null; // останавливаем до конца, чтобы предмет не списался дважды
+            me.stopUsingItem();
             FoodProperties props = food.getFoodProperties(me);
             me.hunger = Math.min(20, me.hunger + (props == null ? 2 : props.getNutrition()));
             food.shrink(1);
@@ -314,6 +354,7 @@ final class Actions {
         }
     }
 
+    /** Охота, не уничтожая стадо и не трогая чужих животных. */
     private class Hunt implements Task {
         private Animal prey;
         private int linger;
@@ -327,7 +368,7 @@ final class Actions {
                 return prey == null ? "рядом нет подходящей добычи" : null;
             }
             if (prey.isDeadOrDying()) {
-                me.getNavigation().moveTo(prey.getX(), prey.getY(), prey.getZ(), 1.0);
+                me.walker.go(prey.position(), false);
                 return ++linger > 60 ? "" : null;
             }
             attack(prey);
@@ -340,12 +381,15 @@ final class Actions {
         return home != null && home.distSqr(p) < 24 * 24;
     }
 
+    // ---------- Добыча ----------
+
     private boolean exposed(BlockPos p) {
         for (Direction d : Direction.values())
             if (level().getBlockState(p.relative(d)).isAir()) return true;
         return false;
     }
 
+    /** Бревно считается частью дерева, только если над ним растут настоящие листья: постройки не трогаем. */
     private boolean naturalLog(BlockPos p) {
         if (!level().getBlockState(p).is(BlockTags.LOGS)) return false;
         for (BlockPos q : BlockPos.betweenClosed(p.offset(-2, 0, -2), p.offset(2, 7, 2))) {
@@ -368,8 +412,10 @@ final class Actions {
         return best;
     }
 
+    /** Ломает блок постепенно, лучшим инструментом. null = ещё ломаю. */
     private final class Breaker {
-        private int progress;
+        private int progress, aim;
+        private BlockPos aimed;
 
         String hit(BlockPos pos) {
             BlockState state = level().getBlockState(pos);
@@ -386,8 +432,11 @@ final class Actions {
             float speed = tool.isEmpty() ? 1f : tool.getDestroySpeed(state);
             int needed = Math.max(1, (int) Math.ceil(hardness * 30 / speed));
             equip(tool);
-            me.getLookControl().setLookAt(Vec3.atCenterOf(pos));
-            if (progress % 5 == 0) me.swing(InteractionHand.MAIN_HAND);
+            me.walker.stop();
+            me.gaze.at(Vec3.atCenterOf(pos), Gaze.WORK, 5);
+            if (!pos.equals(aimed)) { aimed = pos.immutable(); aim = 7; }
+            if (aim > 0) { aim--; return null; }
+            me.swing(InteractionHand.MAIN_HAND); // игра сама повторяет взмах с правильным ритмом
             cracking = pos;
             level().destroyBlockProgress(me.getId(), pos, Math.min(9, progress * 10 / needed));
             if (++progress < needed) return null;
@@ -446,6 +495,7 @@ final class Actions {
         }
     }
 
+    /** Ступенчатая шахта: по ней всегда можно подняться обратно. */
     private class Dig implements Task {
         private final Direction dir = me.getDirection();
         private BlockPos front;
@@ -485,10 +535,12 @@ final class Actions {
         }
     }
 
+    // ---------- Крафт, строительство, склад ----------
+
     private boolean place(BlockPos pos, BlockState state) {
         if (!level().getBlockState(pos).canBeReplaced()) return false;
         if (state.blocksMotion() && new AABB(pos).intersects(me.getBoundingBox())) return false;
-        me.getLookControl().setLookAt(Vec3.atCenterOf(pos));
+        me.gaze.at(Vec3.atCenterOf(pos), Gaze.WORK, 10);
         me.swing(InteractionHand.MAIN_HAND);
         return level().setBlock(pos, Block.updateFromNeighbourShapes(state, level(), pos), 3);
     }
@@ -556,6 +608,7 @@ final class Actions {
         return "некуда поставить " + name;
     }
 
+    /** Переплавка и готовка у настоящей печи; сама плавка ускоренная (5 секунд на предмет). */
     private class Smelt implements Task {
         private final Planner.Step step;
         private final Mover mover = new Mover();
@@ -569,7 +622,7 @@ final class Actions {
             String moved = mover.go(Vec3.atCenterOf(furnace), 4.0, 1.0);
             if (moved == null || !moved.isEmpty()) return moved;
             equip(ItemStack.EMPTY);
-            me.getLookControl().setLookAt(Vec3.atCenterOf(furnace));
+            me.gaze.at(Vec3.atCenterOf(furnace), Gaze.WORK, 5);
             if (++wait < step.count() * 100) return null;
             String input = Planner.RECIPES.get(step.item()).in().keySet().iterator().next();
             int n = step.count();
@@ -592,6 +645,7 @@ final class Actions {
         }
     }
 
+    /** Ферма у воды возле дома: один шаг за раз (собрать, посадить, вспахать, найти семена). */
     private class Farm implements Task {
         private final Mover mover = new Mover();
         private BlockPos target;
@@ -627,7 +681,7 @@ final class Actions {
         private boolean tillable(BlockPos p, BlockPos home) {
             BlockState above = level().getBlockState(p.above());
             return level().getBlockState(p).is(BlockTags.DIRT) && (above.isAir() || above.is(Blocks.GRASS))
-                    && home.distSqr(p) > 36;
+                    && home.distSqr(p) > 36; // пол дома не перекапываем
         }
 
         private BlockPos choose(BlockPos water, BlockPos home) {
@@ -668,6 +722,7 @@ final class Actions {
         }
     }
 
+    /** Идёт за хозяином и бьёт тех, кто к нему подобрался. */
     private class Guard implements Task {
         private final Follow follow = new Follow();
         public String tick() {
@@ -711,7 +766,7 @@ final class Actions {
 
     private BlockPos chooseSite(Blueprint b) {
         BlockPos anchor = Sense.pos(mind().memory.fact("buildAnchor"));
-        int min = anchor == null ? 0 : 8;
+        int min = anchor == null ? 0 : 8; // не строить поверх дома игрока
         if (anchor == null) anchor = me.blockPosition();
         for (int r = min; r <= 32; r += 2)
             for (int dx = -r; dx <= r; dx += 2)
@@ -760,7 +815,8 @@ final class Actions {
                 if (!moved.isEmpty()) return moved;
                 inside = true;
             }
-            if (me.tickCount % 6 != 0) return null;
+            int beat = me.tickCount % 9;
+            if (beat != 0 && beat != 6) return null;
             if (me.blockPosition().distSqr(center) > 2) { inside = false; mover = new Mover(); return null; }
             boolean waiting = false;
             for (Blueprint.Part part : plan.parts) {
@@ -780,13 +836,18 @@ final class Actions {
                     waiting |= !optional;
                     continue;
                 }
+                if (beat == 0) {
+                    me.gaze.at(Vec3.atCenterOf(pos), Gaze.WORK, 9);
+                    return null;
+                }
                 if (build(pos, item.getBlock(), part.role())) {
                     stack.shrink(1);
                     return null;
                 }
+                // Мешаю сам себе или кто-то зашёл на место: вернуться в центр и повторить (ограничено тайм-аутом)
                 if (!optional) { inside = false; mover = new Mover(); return null; }
             }
-            if (waiting) return "";
+            if (waiting) return ""; // материалы кончились: планировщик добудет ещё
             mind().memory.learn("home", Sense.text(center));
             BlockPos chest = site.offset(plan.width - 2, 0, plan.depth - 2);
             mind().memory.learn("chest", Sense.text(chest));

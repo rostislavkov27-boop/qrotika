@@ -27,8 +27,8 @@ import net.minecraft.world.entity.ai.goal.FloatGoal;
 import net.minecraft.world.entity.ai.goal.OpenDoorGoal;
 import net.minecraft.world.entity.ai.navigation.GroundPathNavigation;
 import net.minecraft.world.entity.player.Player;
-import net.minecraft.world.inventory.ChestMenu;
-import net.minecraft.world.inventory.MenuType;
+import net.minecraftforge.network.NetworkHooks;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.storage.LevelResource;
@@ -42,6 +42,7 @@ import ru.livingmind.brain.Talk;
 import ru.livingmind.brain.Mind;
 import ru.livingmind.brain.MindStore;
 import ru.livingmind.brain.Percept;
+import ru.livingmind.brain.ReplyQueue;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -51,10 +52,16 @@ import java.util.concurrent.CompletableFuture;
 import java.nio.file.Path;
 import java.util.UUID;
 
+/** Тело компаньона. Все изменения мира происходят здесь, в серверном потоке. */
 public class CompanionEntity extends PathfinderMob {
     final SimpleContainer inventory = new SimpleContainer(36);
     final Body body = new Body(this);
     final Actions actions = new Actions(this);
+    final Walker walker = new Walker(this);
+    final Gaze gaze = new Gaze(this);
+    private final ReplyQueue<String> outbox = new ReplyQueue<>();
+    Player viewer; // кто сейчас смотрит окно компаньона
+    private boolean ownerWasFar, wasRaining;
     int hunger = 20;
     boolean enabled = true;
     UUID ownerId;
@@ -69,21 +76,26 @@ public class CompanionEntity extends PathfinderMob {
     private int gestureTicks, ownerTicks;
     private boolean greeted, aiBusy, aiWarned;
 
-    private float targetYaw = 0, targetPitch = 0;
-
     public CompanionEntity(EntityType<? extends PathfinderMob> type, Level level) {
         super(type, level);
         setPersistenceRequired();
         ((GroundPathNavigation) getNavigation()).setCanOpenDoors(true);
+        moveControl = new SmoothMoveControl(this);
+        // В руке лишь копия предмета из инвентаря; броню роняем сами при гибели
         for (EquipmentSlot slot : EquipmentSlot.values()) setDropChance(slot, 0f);
-        this.targetYaw = getYRot();
-        this.targetPitch = getXRot();
     }
 
     static AttributeSupplier.Builder attributes() {
         return PathfinderMob.createMobAttributes()
                 .add(Attributes.MAX_HEALTH, 20).add(Attributes.MOVEMENT_SPEED, 0.3)
                 .add(Attributes.ATTACK_DAMAGE, 1).add(Attributes.FOLLOW_RANGE, 48);
+    }
+
+    /** Без этого у мобов такого типа взмах рукой не анимируется: добыча и удары выглядят застывшими. */
+    @Override
+    public void aiStep() {
+        updateSwingTime();
+        super.aiStep();
     }
 
     @Override
@@ -132,15 +144,23 @@ public class CompanionEntity extends PathfinderMob {
         return p != null && p.level() == level() ? p : null;
     }
 
+    /** Реплика появляется не мгновенно, а после паузы «на набор». */
     void say(String text) {
+        long now = level().getGameTime();
+        outbox.add(text, now, ReplyQueue.typingDelay(text));
+        lastSpoke = now;
+    }
+
+    private void sayNow(String text) {
         ((ServerLevel) level()).getServer().getPlayerList()
                 .broadcastSystemMessage(Component.literal("<" + mindName + "> " + text), false);
-        lastSpoke = level().getGameTime();
         mind().spoke(text);
     }
 
+    /** Любое обращение игрока: дела выполняются сразу, болтовня идёт в модель, если она включена. */
     void hear(ServerPlayer player, String text) {
         String who = player.getGameProfile().getName();
+        if (player.level() == level() && distanceTo(player) < 16) gaze.at(player, Gaze.TALK, 70);
         Percept p = Sense.look(this);
         Mind.Reply reply = mind().hear(who, text, p);
         if (reply.free() && Settings.get().aiOn() && !aiBusy) askModel(who, text, p, reply.text());
@@ -175,12 +195,14 @@ public class CompanionEntity extends PathfinderMob {
             if (answer.action() != null) {
                 Goal before = m.order;
                 String result = m.act(answer.action(), who, Sense.look(this));
+                // Если поручение не принято, объясняем почему
                 if (m.order == before && answer.action().ordinal() >= Chat.Intent.EXPLORE.ordinal()
                         && answer.action().ordinal() <= Chat.Intent.COOK.ordinal()) say(result);
             }
         }));
     }
 
+    /** Реакция на событие в жизни игрока. */
     void react(String key, String player) {
         if (!enabled || level().getGameTime() - lastReaction < 200) return;
         lastReaction = level().getGameTime();
@@ -192,6 +214,7 @@ public class CompanionEntity extends PathfinderMob {
         say(mind().phrase(key, player, lastPercept != null ? lastPercept : Sense.look(this)));
     }
 
+    /** Собственная инициатива: приветствие, замечания о мире, вопросы. */
     private void socialize() {
         ServerPlayer owner = owner();
         if (owner == null) {
@@ -208,7 +231,35 @@ public class CompanionEntity extends PathfinderMob {
             return;
         }
         String key = chatter.remark(lastPercept, Settings.get().chatter);
-        if (key != null && level().getGameTime() - lastSpoke > 200 + random.nextInt(80)) say(mind().phrase(key, who, lastPercept));
+        if (key != null && level().getGameTime() - lastSpoke > 200) say(mind().phrase(key, who, lastPercept));
+    }
+
+    /** Замечает, что происходит вокруг: кто подошёл, кто на него смотрит, начался ли дождь. */
+    private void awareness() {
+        boolean rain = level().isRaining();
+        if (rain && !wasRaining && level().canSeeSky(blockPosition()))
+            gaze.at(getEyePosition().add(getLookAngle().x * 2, 4, getLookAngle().z * 2), Gaze.NOTICE, 35);
+        wasRaining = rain;
+        ServerPlayer owner = owner();
+        if (owner == null) return;
+        double d = distanceTo(owner);
+        if (aiBusy && d < 16) gaze.at(owner, Gaze.TALK, 15);
+        if (d > 9) ownerWasFar = true;
+        else if (d < 5 && ownerWasFar) {
+            ownerWasFar = false;
+            gaze.at(owner, Gaze.NOTICE, 50);
+        } else if (d < 8 && walker.idle() && hasLineOfSight(owner)
+                && owner.getViewVector(1f).dot(getEyePosition().subtract(owner.getEyePosition()).normalize()) > 0.985)
+            gaze.at(owner, Gaze.NOTICE, 25);
+    }
+
+    /** Убирает из рук копию предмета, которого в инвентаре уже нет (сломался или забрали). */
+    private void syncHand() {
+        ItemStack hand = getMainHandItem();
+        if (hand.isEmpty()) return;
+        for (int i = 0; i < inventory.getContainerSize(); i++)
+            if (ItemStack.isSameItem(inventory.getItem(i), hand)) return;
+        setItemSlot(EquipmentSlot.MAINHAND, ItemStack.EMPTY);
     }
 
     private void gestures() {
@@ -231,6 +282,7 @@ public class CompanionEntity extends PathfinderMob {
         }
     }
 
+    /** Ставит факелы в тёмных пещерах, но только на природных блоках. */
     private void lightUp() {
         BlockPos pos = blockPosition();
         if (level().canSeeSky(pos) || level().getBrightness(LightLayer.BLOCK, pos) >= 5) return;
@@ -246,45 +298,14 @@ public class CompanionEntity extends PathfinderMob {
         super.customServerAiStep();
         try {
             Mind m = mind();
+            for (String line : outbox.take(level().getGameTime())) sayNow(line);
+            if (isLeftHanded()) setLeftHanded(false);
+            if (viewer != null && (viewer.isRemoved() || !(viewer.containerMenu instanceof CompanionMenu))) viewer = null;
             body.tick();
             keepChunkLoaded();
             gestures();
-
-            float diffYaw = targetYaw - getYRot();
-            while (diffYaw < -180) diffYaw += 360;
-            while (diffYaw > 180) diffYaw -= 360;
-            setYRot(getYRot() + diffYaw * 0.14f);
-
-            float diffPitch = targetPitch - getXRot();
-            while (diffPitch < -180) diffPitch += 360;
-            while (diffPitch > 180) diffPitch -= 360;
-            setXRot(getXRot() + diffPitch * 0.14f);
-
-            ServerPlayer owner = owner();
-            if (tickCount % 20 == 0) {
-                if (owner != null && !enabled) {
-                    net.minecraft.world.phys.Vec3 eyes = owner.getEyePosition();
-                    net.minecraft.world.phys.Vec3 my = getEyePosition();
-                    double dx = eyes.x - my.x, dz = eyes.z - my.z;
-                    targetYaw = (float) (Math.toDegrees(Math.atan2(-dz, dx)) - 90.0);
-                    targetPitch = (float) (-Math.toDegrees(Math.atan2(eyes.y - my.y, Math.sqrt(dx * dx + dz * dz))));
-                    targetPitch = Math.clamp(targetPitch, -40, 40);
-                } else if (owner != null && m.current == Goal.IDLE && distanceTo(owner) < 10 && tickCount % 60 == 0) {
-                    net.minecraft.world.phys.Vec3 eyes = owner.getEyePosition();
-                    net.minecraft.world.phys.Vec3 my = getEyePosition();
-                    double dx = eyes.x - my.x, dz = eyes.z - my.z;
-                    targetYaw = (float) (Math.toDegrees(Math.atan2(-dz, dx)) - 90.0);
-                    targetPitch = (float) (-Math.toDegrees(Math.atan2(eyes.y - my.y, Math.sqrt(dx * dx + dz * dz))));
-                    targetPitch = Math.clamp(targetPitch, -30, 30);
-                } else if (tickCount % 100 == 0 && m.current == Goal.IDLE) {
-                    targetYaw = getYRot() + (random.nextFloat() - 0.5f) * 80f;
-                    targetPitch = getXRot() + (random.nextFloat() - 0.5f) * 30f;
-                    targetPitch = Math.clamp(targetPitch, -45, 45);
-                }
-            }
-
             if (!enabled) {
-                getNavigation().stop();
+                walker.stop();
                 return;
             }
             if (tickCount % 10 == 1) {
@@ -296,19 +317,30 @@ public class CompanionEntity extends PathfinderMob {
                 if (now != before && p.playerNear && now != Goal.IDLE && level().getGameTime() - lastSpoke > 1200)
                     say("Сейчас я " + now.title + ": " + m.reason + ".");
             }
-            actions.tick();
+            // Пока хозяин смотрит окно, стоит и ждёт (если рядом нет врагов)
+            if (viewer != null && (lastPercept == null || lastPercept.threats == 0)) {
+                walker.stop();
+                gaze.at(viewer, Gaze.TALK, 5);
+            } else {
+                actions.tick();
+            }
+            if (tickCount % 10 == 4) awareness();
+            if (tickCount % 20 == 7) syncHand();
+            gaze.tick();
             if (tickCount % 200 == 5) Sense.observe(this);
             if (tickCount % 40 == 3) {
                 socialize();
                 lightUp();
             }
         } catch (RuntimeException e) {
+            // Ошибка ИИ не должна ронять сервер: отключаем компаньона и пишем в лог
             enabled = false;
             com.mojang.logging.LogUtils.getLogger().error("Сбой ИИ компаньона {}", mindName, e);
-            say("У меня сбой. Подробности в логе; включить снова: /lm enable on");
+            sayNow("У меня сбой. Подробности в логе; включить снова: /lm enable on");
         }
     }
 
+    /** Держим область 3x3: иначе в соседнем чанке без игрока он перестанет «тикать». */
     private void keepChunkLoaded() {
         ChunkPos now = chunkPosition();
         if (now.equals(forced)) return;
@@ -334,7 +366,7 @@ public class CompanionEntity extends PathfinderMob {
     }
 
     @Override
-    public void remove(net.minecraft.world.entity.RemovalReason reason) {
+    public void remove(RemovalReason reason) {
         if (!level().isClientSide && reason.shouldDestroy()) releaseChunk();
         super.remove(reason);
     }
@@ -342,7 +374,10 @@ public class CompanionEntity extends PathfinderMob {
     @Override
     public boolean hurt(DamageSource source, float amount) {
         boolean result = super.hurt(source, amount);
-        if (result && !level().isClientSide) mind().hurt(level().getGameTime(), source.getMsgId());
+        if (result && !level().isClientSide) {
+            mind().hurt(level().getGameTime(), source.getMsgId());
+            if (source.getEntity() != null) gaze.at(source.getEntity(), Gaze.TALK, 40);
+        }
         return result;
     }
 
@@ -358,13 +393,13 @@ public class CompanionEntity extends PathfinderMob {
             Containers.dropContents(level(), blockPosition(), inventory);
             inventory.clearContent();
             saveMind();
-            say("Я погиб. Позови меня снова: /lm spawn " + mindName + " — я всё буду помнить.");
+            sayNow("Я погиб. Позови меня снова: /lm spawn " + mindName + " — я всё буду помнить.");
         }
         super.die(source);
     }
 
     @Override
-    public InteractionResult mobInteract(Player player, InteractionHand hand) {
+    protected InteractionResult mobInteract(Player player, InteractionHand hand) {
         if (hand != InteractionHand.MAIN_HAND) return InteractionResult.PASS;
         if (!level().isClientSide && (ownerId == null || ownerId.equals(player.getUUID()) || player.hasPermissions(2)))
             openInventory(player);
@@ -372,9 +407,10 @@ public class CompanionEntity extends PathfinderMob {
     }
 
     void openInventory(Player player) {
-        player.openMenu(new SimpleMenuProvider(
-                (id, inv, p) -> new ChestMenu(MenuType.GENERIC_9x4, id, inv, inventory, 4),
-                Component.literal("Инвентарь: " + mindName)));
+        if (!(player instanceof ServerPlayer server)) return;
+        NetworkHooks.openScreen(server, new SimpleMenuProvider(
+                        (id, inv, p) -> new CompanionMenu(id, inv, this), Component.literal(mindName)),
+                buf -> buf.writeVarInt(getId()));
     }
 
     @Override
@@ -385,7 +421,7 @@ public class CompanionEntity extends PathfinderMob {
         tag.putBoolean("Enabled", enabled);
         tag.putString("MindName", mindName);
         if (ownerId != null) tag.putUUID("OwnerId", ownerId);
-        saveMind();
+        saveMind(); // память пишется вместе с автосохранением мира
     }
 
     @Override

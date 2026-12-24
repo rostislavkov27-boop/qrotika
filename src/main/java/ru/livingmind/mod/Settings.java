@@ -8,6 +8,7 @@ import java.nio.file.Path;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
+/** Настройки и поток для запросов к языковой модели (чтобы игра не подвисала). */
 final class Settings {
     static final ExecutorService AI = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "LivingMind-AI");
