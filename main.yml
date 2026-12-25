@@ -1,0 +1,39 @@
+name: build
+on: [push, workflow_dispatch]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Проверка файлов проекта
+        run: |
+          if [ ! -f build.gradle ] || [ ! -f settings.gradle ] || [ ! -d src ] || [ ! -d tests ]; then
+            echo "Файлы проекта должны лежать в корне репозитория. Сейчас там:"
+            ls -A
+            exit 1
+          fi
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Тесты мозга
+        run: |
+          javac -encoding UTF-8 -d /tmp/brain src/main/java/ru/livingmind/brain/*.java tests/BrainTest.java
+          java -cp /tmp/brain BrainTest
+
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '8.8'
+
+      - name: Сборка мода
+        run: gradle build --stacktrace
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: livingmind-jar
+          path: build/libs/*.jar
+          if-no-files-found: error
